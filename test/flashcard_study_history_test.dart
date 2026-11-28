@@ -252,4 +252,138 @@ void main() {
     await tester.pumpWidget(const SizedBox());
     expect(handler.onFlashcardCommand, isNull);
   });
+
+  testWidgets('reopening a set restores the active repeat and piece',
+      (tester) async {
+    const settings = FlashcardReadingSettings(
+      enabled: true,
+      cardGap: 0,
+      steps: [
+        FlashcardReadingStep(afterGap: 0),
+        FlashcardReadingStep(
+          kind: FlashcardReadingKind.chunks,
+          repeat: 2,
+          pieceGap: 0,
+          repeatGap: 0,
+          afterGap: 0,
+        ),
+      ],
+      splits: {'El edificio es antiguo.': 'El edificio / es antiguo.'},
+    );
+    SharedPreferences.setMockInitialValues({
+      'flashcardAdvancedReading': jsonEncode(settings.toJson()),
+    });
+    final database = AppDatabase.forTesting(NativeDatabase.memory());
+    addTearDown(database.close);
+    final repository = StudyRepository(db: database);
+    await tester.runAsync(repository.totalPoints);
+    ttsBackgroundHandler = _HistoryAudioHandler();
+    addTearDown(() => ttsBackgroundHandler = null);
+
+    final speech = <({String text, Completer<int> finish})>[];
+    const channel = MethodChannel('flutter_tts');
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      if (call.method == 'getVoices') return <Object>[];
+      if (call.method != 'speak') return 1;
+      final finish = Completer<int>();
+      speech.add((text: call.arguments as String, finish: finish));
+      return finish.future;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+
+    final now = DateTime.now();
+    const cards = [
+      {'id': 'hello', 'text': 'Hola.'},
+      {'id': 'building', 'text': 'El edificio es antiguo.'},
+    ];
+    var cardOrder = cards;
+    await tester.pumpWidget(MaterialApp(
+      home: Scaffold(
+        body: Builder(
+          builder: (context) => Column(
+            children: [
+              for (final id in ['main', 'other'])
+                TextButton(
+                  onPressed: () => Navigator.of(context).push<void>(
+                    MaterialPageRoute(
+                      builder: (_) => FlashcardStudyScreen(
+                        set: LocalFlashcardSet(
+                          id: id,
+                          title: id,
+                          description: '',
+                          createdAt: now,
+                          updatedAt: now,
+                          itemCount: cards.length,
+                        ),
+                        flashcards: cardOrder,
+                        studyRepository: repository,
+                      ),
+                    ),
+                  ),
+                  child: Text(id),
+                ),
+            ],
+          ),
+        ),
+      ),
+    ));
+
+    Future<void> tap(Finder finder) async {
+      await tester.tap(finder);
+      await tester.pumpAndSettle();
+    }
+
+    Future<void> finish(String text) async {
+      expect(speech.last.text, text);
+      speech.last.finish.complete(1);
+      await tester.pumpAndSettle();
+    }
+
+    Future<void> exit() async {
+      await tap(find.byTooltip('Back'));
+      await tap(find.text('종료'));
+      await tester.runAsync(() async {
+        await repository.totalPoints();
+      });
+      await tester.pumpAndSettle();
+    }
+
+    await tap(find.text('main'));
+    await tap(find.byTooltip('재생'));
+    await finish('Hola.');
+    await finish('Hola.');
+    await finish('Hola.');
+    await finish('El edificio es antiguo.');
+    await finish('El edificio');
+    await finish('es antiguo.');
+    await finish('El edificio');
+    expect(speech.last.text, 'es antiguo.');
+
+    await exit();
+    await finish('es antiguo.');
+    await tap(find.text('other'));
+    expect(find.text('1 / 2'), findsOneWidget);
+    await exit();
+
+    await tap(find.text('main'));
+    expect(find.text('2 / 2'), findsOneWidget);
+    expect(speech, hasLength(8));
+    await tap(find.byTooltip('재생'));
+    expect(speech, hasLength(9));
+    await finish('es antiguo.');
+    await tap(find.byTooltip('일시정지'));
+    if (speech.length > 9) await finish('Hola.');
+    final rows = await tester.runAsync(
+      () => repository.watchFlashcardStudyMonth(now).first,
+    );
+    expect(rows?.single.completedPasses, 1);
+    await exit();
+
+    cardOrder = cards.reversed.toList();
+    await tap(find.text('main'));
+    expect(find.text('2 / 2'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox());
+  });
 }

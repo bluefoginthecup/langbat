@@ -53,6 +53,12 @@ class FlashcardStudyTracker {
 
   void resetPass() => _nextCard = 0;
 
+  int get nextCard => _nextCard;
+
+  void restorePass(int nextCard) {
+    _nextCard = nextCard >= 0 && nextCard < cardCount ? nextCard : 0;
+  }
+
   bool finishCard(int index, {required bool listened}) {
     if (!listened || (index != 0 && index != _nextCard)) {
       resetPass();

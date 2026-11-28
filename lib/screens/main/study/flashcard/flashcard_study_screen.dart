@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'package:crypto/crypto.dart' show sha256;
 import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
@@ -56,6 +57,12 @@ class _FlashcardStudyScreenState extends State<FlashcardStudyScreen> {
   bool _routineHadAudioError = false;
   bool _announcedCompletion = false;
   FlashcardStudyTracker? _studyTracker;
+  bool _restoringProgress = false;
+  SharedPreferences? _progressPrefs;
+  Future<void> _progressWrite = Future.value();
+  String? _lastProgress;
+  String? _studyOrder;
+  List<String>? _shuffledOrder;
   Future<void>? _pendingPlaybackStop;
   int _playbackGeneration = 0;
   String? _editingCardKey;
@@ -102,6 +109,7 @@ class _FlashcardStudyScreenState extends State<FlashcardStudyScreen> {
     super.initState();
     _cards = List.from(widget.flashcards);
     if (widget.set case final set?) {
+      _restoringProgress = _cards.isNotEmpty;
       _studyTracker = FlashcardStudyTracker(
         cardCount: _cards.length,
         persist: (days) => _studyRepository.recordFlashcardStudy(
@@ -131,7 +139,13 @@ class _FlashcardStudyScreenState extends State<FlashcardStudyScreen> {
   }
 
   Future<void> _initializeTTSSettings() async {
-    await loadTTSSettingsLocally();
+    try {
+      await loadTTSSettingsLocally();
+    } finally {
+      if (mounted && _restoringProgress) {
+        setState(() => _restoringProgress = false);
+      }
+    }
     if (_elevenLabsApiKey.trim().isNotEmpty) {
       _loadElevenLabsUsage(showError: false);
     }
@@ -153,8 +167,8 @@ class _FlashcardStudyScreenState extends State<FlashcardStudyScreen> {
         title: const Text("학습을 종료할까요?"),
         content: Text(
           _playCount > 0
-              ? "지금까지 플래시카드 ${_playCount}장을 학습했어요.\n종료하면 포인트가 저장됩니다."
-              : "현재 학습 화면을 닫습니다.",
+              ? "지금까지 플래시카드 $_playCount장을 학습했어요.\n학습 위치와 포인트가 저장됩니다."
+              : "다시 열면 마지막 학습 위치에서 이어갈 수 있어요.",
         ),
         actions: [
           TextButton(
@@ -174,6 +188,7 @@ class _FlashcardStudyScreenState extends State<FlashcardStudyScreen> {
     if (shouldExit != true) return false;
 
     await _stopPlaybackForExit();
+    await _progressWrite;
     await _givePoints();
     return true;
   }
@@ -210,6 +225,12 @@ class _FlashcardStudyScreenState extends State<FlashcardStudyScreen> {
 
   @override
   Widget build(BuildContext context) {
+    if (_restoringProgress) {
+      return Scaffold(
+        appBar: AppBar(title: const Text('플래시카드 학습')),
+        body: const Center(child: CircularProgressIndicator()),
+      );
+    }
     if (_cards.isEmpty) {
       return Scaffold(
         appBar: AppBar(title: const Text("플래시카드 학습")),
@@ -346,7 +367,7 @@ class _FlashcardStudyScreenState extends State<FlashcardStudyScreen> {
   // === 아래 로직은 그대로 ===
 
   void _startTTS({bool preserveRemainingTime = false}) async {
-    if (_cards.isEmpty) return;
+    if (_cards.isEmpty || _restoringProgress) return;
     if (!_ttsEnabled) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text("macOS에서는 현재 음성 재생을 비활성화했습니다.")),
@@ -540,6 +561,128 @@ class _FlashcardStudyScreenState extends State<FlashcardStudyScreen> {
       _elevenLabsStartOffsetMs =
           prefs.getInt('photoTtsElevenLabsStartOffsetMs') ??
               _elevenLabsStartOffsetMs;
+      if (widget.set != null && _cards.isNotEmpty) _restoreProgress(prefs);
+    });
+  }
+
+  String get _progressKey => 'flashcardStudyProgress.${widget.set!.id}';
+
+  String _progressCardId(Map<String, dynamic> card) =>
+      card['id']?.toString() ?? 'index:${widget.flashcards.indexOf(card)}';
+
+  String get _orderSignature => _studyOrder ??= _progressSignature([
+        for (final card in _cards)
+          [_progressCardId(card), card['text'], card['meaning']],
+      ]);
+
+  String _progressSignature(Object value) =>
+      sha256.convert(utf8.encode(jsonEncode(value))).toString();
+
+  String _routineSignature(Map<String, dynamic> card) {
+    final text = (card['text'] as String? ?? '').trim();
+    return _progressSignature([
+      text,
+      card['meaning'],
+      for (final step in _advancedReading.steps)
+        [step.kind.name, step.repeat, step.chunkCount],
+      _advancedReading.manualBoundaries(_cardSplitKey(card, text), text),
+    ]);
+  }
+
+  void _restoreProgress(SharedPreferences prefs) {
+    _progressPrefs = prefs;
+    final saved = prefs.get(_progressKey);
+    if (saved is! String) return;
+    try {
+      final data = jsonDecode(saved) as Map<String, dynamic>;
+      final cardId = data['cardId'] as String;
+      final fallback = data['index'] as int;
+      final shuffled =
+          (data['shuffledOrder'] as List?)?.cast<String>().toList();
+      if (shuffled != null) {
+        final cardsById = {
+          for (final card in _cards) _progressCardId(card): card
+        };
+        if (shuffled.length == _cards.length &&
+            shuffled.toSet().length == _cards.length &&
+            shuffled.every(cardsById.containsKey)) {
+          _shuffledOrder = shuffled;
+          _cards = [for (final id in shuffled) cardsById[id]!];
+        }
+      }
+
+      final index =
+          _cards.indexWhere((card) => _progressCardId(card) == cardId);
+      _currentIndex = index < 0 ? fallback.clamp(0, _cards.length - 1) : index;
+      if (index >= 0 && data['order'] == _orderSignature) {
+        _studyTracker?.restorePass(data['nextCard'] as int? ?? 0);
+      }
+      if (index < 0 || data['routine'] != _routineSignature(_cards[index])) {
+        return;
+      }
+      final step = data['step'] as int?;
+      final repeat = data['repeat'] as int?;
+      final piece = data['piece'] as int?;
+      if (step == null ||
+          repeat == null ||
+          piece == null ||
+          !_readingStepIndicesForCard(_cards[index]).contains(step)) {
+        return;
+      }
+      final readingStep = _advancedReading.steps[step];
+      if (repeat < 0 || repeat >= readingStep.repeat || piece < 0) return;
+      final card = _cards[index];
+      final front = readingStep.kind != FlashcardReadingKind.meaning;
+      final text = (card[front ? 'text' : 'meaning'] as String? ?? '').trim();
+      final pieces = readingStep.pieces(
+        text,
+        boundaryOffsets: front
+            ? _advancedReading.manualBoundaries(_cardSplitKey(card, text), text)
+            : null,
+      );
+      if (piece >= pieces.length) return;
+      _routinePosition =
+          (card: index, step: step, repeat: repeat, piece: piece);
+      _routineHadAudioError = data['audioError'] == true;
+      _showMeaning = !front;
+    } catch (error) {
+      debugPrint('Failed to restore flashcard study position: $error');
+    }
+  }
+
+  void _saveProgress(int index) {
+    final prefs = _progressPrefs;
+    if (prefs == null) return;
+    final card = _cards[index];
+    final position = _routinePosition;
+    final key = _progressKey;
+    final saved = jsonEncode({
+      'cardId': _progressCardId(card),
+      'index': index,
+      'order': _orderSignature,
+      'shuffledOrder': _shuffledOrder,
+      'nextCard': _studyTracker?.nextCard,
+      if (position != null &&
+          position.card == index &&
+          position.step < _advancedReading.steps.length) ...{
+        'routine': _routineSignature(card),
+        'step': position.step,
+        'repeat': position.repeat,
+        'piece': position.piece,
+        'audioError': _routineHadAudioError,
+      },
+    });
+    if (saved == _lastProgress) return;
+    _lastProgress = saved;
+    _progressWrite = _progressWrite.then((_) async {
+      try {
+        if (!await prefs.setString(key, saved)) {
+          throw StateError('Preferences rejected flashcard study progress');
+        }
+      } catch (error) {
+        if (_lastProgress == saved) _lastProgress = null;
+        debugPrint('Failed to save flashcard study position: $error');
+      }
     });
   }
 
@@ -589,6 +732,7 @@ class _FlashcardStudyScreenState extends State<FlashcardStudyScreen> {
     if (mounted && restart == true) {
       _routinePosition = null;
       _routineHadAudioError = false;
+      _saveProgress(_currentIndex);
       _startTTS(preserveRemainingTime: _isPaused);
     }
   }
@@ -647,8 +791,17 @@ class _FlashcardStudyScreenState extends State<FlashcardStudyScreen> {
 
   Future<void> _saveAdvancedReading(FlashcardReadingSettings settings) async {
     final position = _routinePosition;
+    final finishedCard =
+        position != null && position.step >= _advancedReading.steps.length;
     if (position != null) {
-      if (!listEquals(_advancedReading.steps, settings.steps)) {
+      if (finishedCard) {
+        _routinePosition = (
+          card: position.card,
+          step: settings.steps.length,
+          repeat: 0,
+          piece: 0,
+        );
+      } else if (!listEquals(_advancedReading.steps, settings.steps)) {
         _routinePosition = null;
         _routineHadAudioError = false;
       } else if (position.step < settings.steps.length &&
@@ -670,6 +823,9 @@ class _FlashcardStudyScreenState extends State<FlashcardStudyScreen> {
     setState(() => _advancedReading = settings);
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(_advancedReadingKey, jsonEncode(settings.toJson()));
+    if (mounted && !finishedCard && position != _routinePosition) {
+      _saveProgress(_currentIndex);
+    }
   }
 
   void _beginStepReorder() {
@@ -1094,12 +1250,16 @@ class _FlashcardStudyScreenState extends State<FlashcardStudyScreen> {
       _shuffleEnabled = enabled;
       if (enabled) {
         _cards.shuffle();
+        _shuffledOrder = _cards.map(_progressCardId).toList();
+        _studyOrder = null;
         _currentIndex = 0;
+        _showMeaning = false;
         _routinePosition = null;
         _routineHadAudioError = false;
         _studyTracker?.resetPass();
       }
     });
+    if (enabled) _saveProgress(_currentIndex);
     saveTTSSettingsLocally();
   }
 
@@ -1181,6 +1341,7 @@ class _FlashcardStudyScreenState extends State<FlashcardStudyScreen> {
       _currentIndex = target;
       _showMeaning = false;
     });
+    _saveProgress(target);
     if (restartPlayback) {
       _startTTS(preserveRemainingTime: true);
     }
@@ -1525,6 +1686,9 @@ class _FlashcardStudyScreenState extends State<FlashcardStudyScreen> {
       _routineHadAudioError = false;
     }
     if (mounted) setState(() => _currentIndex = index);
+    if (_routinePosition!.step < _advancedReading.steps.length) {
+      _saveProgress(index);
+    }
 
     try {
       await _readCard(index, generation);
@@ -1535,8 +1699,9 @@ class _FlashcardStudyScreenState extends State<FlashcardStudyScreen> {
     }
     if (!_isCurrentPlayback(generation)) return;
 
+    if (_routinePosition?.step != _advancedReading.steps.length) _playCount++;
     _routinePosition = null;
-    _playCount++;
+    _saveProgress((index + 1) % _cards.length);
 
     if (_currentIndex == _cards.length - 1) {
       await _givePoints();
@@ -1701,6 +1866,9 @@ class _FlashcardStudyScreenState extends State<FlashcardStudyScreen> {
                         repeat: 0,
                         piece: 0,
                       );
+            if (_routinePosition!.step < advanced.steps.length) {
+              _saveProgress(index);
+            }
           }
           if (hasNextPiece &&
               !await _waitForTransition(generation, step.effectivePieceGap)) {
@@ -1717,6 +1885,7 @@ class _FlashcardStudyScreenState extends State<FlashcardStudyScreen> {
       setState(() => _activeRoutineStepIndex = null);
       final lastStep = i + 1 == activeSteps.length;
       if (lastStep) {
+        _playCount++;
         final tracker = _studyTracker;
         if (tracker != null) {
           final completed =
@@ -1729,6 +1898,7 @@ class _FlashcardStudyScreenState extends State<FlashcardStudyScreen> {
             );
           }
         }
+        _saveProgress((index + 1) % _cards.length);
       }
       final gap = lastStep ? advanced.cardGap : step.afterGap;
       if (!await _waitForTransition(generation, gap)) return;
