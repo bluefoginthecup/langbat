@@ -33,6 +33,7 @@ class _GardenScreenState extends ConsumerState<GardenScreen> {
   Future<void> loadGardenData() async {
     final service = GardenFirestoreService();
     final data = await service.loadGardenData();
+    if (!mounted) return;
     if (data != null) {
       ref.read(pointsProvider.notifier).state = data['points'] ?? 0;
       ref.read(inventoryProvider.notifier)

@@ -12,6 +12,7 @@ class FlashcardReadingSettingsScreen extends StatelessWidget {
     required this.onAddStep,
     required this.onCardGap,
     required this.onCardGapSaved,
+    required this.onRestartCard,
     required this.audioOptions,
     required this.studyOptions,
   });
@@ -22,12 +23,14 @@ class FlashcardReadingSettingsScreen extends StatelessWidget {
   final VoidCallback onAddStep;
   final ValueChanged<double> onCardGap;
   final ValueChanged<double> onCardGapSaved;
+  final VoidCallback onRestartCard;
   final List<Widget> audioOptions;
   final List<Widget> studyOptions;
 
   static const _front = FlashcardReadingStep();
   static const _back = FlashcardReadingStep(kind: FlashcardReadingKind.meaning);
   static const _presets = {
+    '기본 루틴': FlashcardReadingSettings.defaultPreset,
     '구간 따라 말하기': FlashcardReadingSettings.shadowingPreset,
     '문장 분석': FlashcardReadingSettings.analysisPreset,
     '원문 10회 · 뜻 1회': FlashcardReadingSettings.focusPreset,
@@ -84,6 +87,11 @@ class FlashcardReadingSettingsScreen extends StatelessWidget {
               onChangeEnd: onCardGapSaved,
             ),
             const Divider(),
+            ListTile(
+              leading: const Icon(Icons.replay),
+              title: const Text('이 카드 처음부터'),
+              onTap: onRestartCard,
+            ),
             ExpansionTile(
               key: const PageStorageKey('flashcard-voice-options'),
               title: const Text('음성'),

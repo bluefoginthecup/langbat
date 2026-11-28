@@ -19,6 +19,8 @@ class _FlashcardSetListScreenState extends State<FlashcardSetListScreen> {
   bool get _selectionMode => _selectedIds.isNotEmpty;
 
   Future<void> _startFlashcardLearning(String setId) async {
+    final set = await _repo.getSet(setId);
+    if (!mounted || set == null) return;
     final cards = await _repo.loadCards(setId);
     if (!mounted) return;
 
@@ -34,6 +36,7 @@ class _FlashcardSetListScreenState extends State<FlashcardSetListScreen> {
       MaterialPageRoute(
         builder: (_) => FlashcardStudyScreen(
           flashcards: cards.map((card) => card.toStudyMap()).toList(),
+          set: set,
         ),
       ),
     );

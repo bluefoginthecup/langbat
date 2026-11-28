@@ -11,6 +11,8 @@ import 'package:langbat/src/services/app_path_service.dart';
 
 TTSBackgroundHandler? ttsBackgroundHandler;
 
+enum TtsMediaCommand { play, pause, stop }
+
 class TTSBackgroundHandler extends BaseAudioHandler {
   TTSBackgroundHandler() {
     _player.playbackEventStream.listen(
@@ -28,6 +30,7 @@ class TTSBackgroundHandler extends BaseAudioHandler {
   final AppPathService _paths = const AppPathService();
   int _playbackGeneration = 0;
   bool _continuousSessionActive = false;
+  Future<void> Function(TtsMediaCommand)? onFlashcardCommand;
 
   Future<void> configureSpeechSession() async {
     final session = await AudioSession.instance;
@@ -199,12 +202,27 @@ class TTSBackgroundHandler extends BaseAudioHandler {
 
   @override
   Future<void> play() async {
+    if (onFlashcardCommand case final command?) {
+      return command(TtsMediaCommand.play);
+    }
     await beginContinuousSession();
     await _player.play();
   }
 
   @override
   Future<void> pause() async {
+    if (onFlashcardCommand case final command?) {
+      return command(TtsMediaCommand.pause);
+    }
+    await _pausePlayers();
+  }
+
+  Future<void> pausePlayback() async {
+    _playbackGeneration += 1;
+    await _pausePlayers();
+  }
+
+  Future<void> _pausePlayers() async {
     _continuousSessionActive = false;
     await _player.pause();
     await _keepAlivePlayer.pause();
@@ -212,7 +230,10 @@ class TTSBackgroundHandler extends BaseAudioHandler {
   }
 
   @override
-  Future<void> stop() async {
+  Future<void> stop() =>
+      onFlashcardCommand?.call(TtsMediaCommand.stop) ?? stopPlayback();
+
+  Future<void> stopPlayback() async {
     _playbackGeneration += 1;
     _continuousSessionActive = false;
     await _player.setLoopMode(LoopMode.off);

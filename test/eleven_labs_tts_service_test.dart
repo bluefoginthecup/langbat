@@ -56,6 +56,9 @@ class _RecordingAudioHandler extends Fake implements TTSBackgroundHandler {
   Future<void> stop() async {}
 
   @override
+  Future<void> stopPlayback() async {}
+
+  @override
   Future<void> interrupt() async {}
 
   @override
@@ -101,6 +104,123 @@ http.Response _timestampedAudio(String text) {
 }
 
 void main() {
+  testWidgets('resume keeps the card, stage, repeat and piece through previews',
+      (tester) async {
+    const sentence = 'El edificio es antiguo.';
+    const nextCard = 'Hay otro edificio.';
+    const meaning = '오래된 건물이에요.';
+    const settings = FlashcardReadingSettings(
+      enabled: true,
+      steps: [
+        FlashcardReadingStep(afterGap: 0),
+        FlashcardReadingStep(
+          kind: FlashcardReadingKind.chunks,
+          repeat: 2,
+          pieceGap: 2,
+          repeatGap: 0,
+          afterGap: 0,
+        ),
+        FlashcardReadingStep(kind: FlashcardReadingKind.meaning),
+      ],
+      splits: {sentence: 'El edificio / es antiguo.'},
+    );
+    SharedPreferences.setMockInitialValues({
+      'flashcardAdvancedReading': jsonEncode(settings.toJson()),
+    });
+    final handler = _RecordingAudioHandler()
+      ..stopAt = const Duration(seconds: 2)
+      ..reachedCardGap = Completer<void>()
+      ..finishCardGap = Completer<bool>();
+    ttsBackgroundHandler = handler;
+    final speech = <({String text, Completer<int> finish})>[];
+    const channel = MethodChannel('flutter_tts');
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      if (call.method == 'getVoices') return <Object>[];
+      if (call.method != 'speak') return 1;
+      final finish = Completer<int>();
+      speech.add((text: call.arguments as String, finish: finish));
+      return finish.future;
+    });
+    addTearDown(() {
+      messenger.setMockMethodCallHandler(channel, null);
+      ttsBackgroundHandler = null;
+    });
+
+    Future<void> tap(Finder finder) async {
+      await tester.tap(finder);
+      await tester.pumpAndSettle();
+    }
+
+    Future<void> finish(String text) async {
+      expect(speech.last.text, text);
+      speech.last.finish.complete(1);
+      await tester.pumpAndSettle();
+    }
+
+    final play = find.byTooltip('재생');
+    final pause = find.byTooltip('일시정지');
+    await tester.pumpWidget(const MaterialApp(
+      home: FlashcardStudyScreen(
+        flashcards: [
+          {'text': sentence, 'meaning': meaning},
+          {'text': nextCard, 'meaning': '다른 건물이 있어요.'},
+        ],
+      ),
+    ));
+    await tester.pumpAndSettle();
+    await tap(play);
+    await finish(sentence);
+    await finish('El edificio');
+    expect(handler.reachedCardGap!.isCompleted, isTrue);
+    await tap(pause);
+    handler.finishCardGap!.complete(false);
+    handler.stopAt = null;
+
+    await tap(play);
+    await finish('es antiguo.');
+    await finish('El edificio');
+    expect(speech.last.text, 'es antiguo.');
+    await tap(pause);
+    await finish('es antiguo.');
+
+    await tap(find.byTooltip('1단계 · 전체 문장 1회 재생'));
+    await finish(sentence);
+    await tap(play);
+    await finish('es antiguo.');
+    expect(speech.last.text, meaning);
+    await tap(pause);
+    await finish(meaning);
+
+    await tap(find.byTooltip('설정'));
+    final restart = find.text('이 카드 처음부터');
+    await tester.ensureVisible(restart);
+    await tester.pumpAndSettle();
+    await tap(restart);
+    expect(speech.last.text, sentence);
+    await tap(pause);
+    await finish(sentence);
+    await tap(find.byTooltip('다음 카드'));
+    await tap(play);
+    expect(speech.last.text, nextCard);
+    expect(speech.map((item) => item.text), [
+      sentence,
+      'El edificio',
+      'es antiguo.',
+      'El edificio',
+      'es antiguo.',
+      sentence,
+      'es antiguo.',
+      meaning,
+      sentence,
+      nextCard,
+    ]);
+    await tap(pause);
+    await finish(nextCard);
+    await tester.pumpWidget(const SizedBox());
+  });
+
   testWidgets('continuous playback highlights the exact active chip in yellow',
       (tester) async {
     const sentence = 'El edificio es antiguo.';
@@ -114,7 +234,6 @@ void main() {
         FlashcardReadingStep(kind: FlashcardReadingKind.meaning, afterGap: 0),
         FlashcardReadingStep(afterGap: 0),
       ],
-      splits: {sentence: 'El edificio / es antiguo.'},
     );
     SharedPreferences.setMockInitialValues({
       'flashcardAdvancedReading': jsonEncode(settings.toJson()),
@@ -146,6 +265,13 @@ void main() {
       ),
     ));
     await tester.pumpAndSettle();
+    expect(
+      find.byWidgetPredicate((widget) =>
+          widget is RichText &&
+          widget.text.toPlainText(includeSemanticsLabels: false) ==
+              'El edificio\u00a0/ es antiguo.'),
+      findsOneWidget,
+    );
     await tester.tap(find.byTooltip('재생'));
     await tester.pumpAndSettle();
     List<int> highlighted() => [
@@ -180,7 +306,7 @@ void main() {
       (tester) async {
     await tester.binding.setSurfaceSize(const Size(390, 844));
     addTearDown(() => tester.binding.setSurfaceSize(null));
-    const text = 'El edificio es antiguo.';
+    const text = 'Compramos pan y queso.';
     const settings = FlashcardReadingSettings(
       enabled: true,
       steps: [
@@ -234,7 +360,7 @@ void main() {
         widget is RichText &&
         widget.text
             .toPlainText(includeSemanticsLabels: false)
-            .startsWith('El edificio'));
+            .startsWith('Compramos pan'));
     String paragraphText() => tester
         .renderObject<RenderParagraph>(sentence)
         .text
@@ -253,6 +379,11 @@ void main() {
 
     final chunkChip = find.byTooltip('2단계 · 구간 읽기 1회 재생');
     await openStudy();
+    final numberButton = find.widgetWithText(TextButton, '1 / 2');
+    final numberRect = tester.getRect(numberButton);
+    final editRect = tester.getRect(edit.hitTestable());
+    expect(editRect.left - numberRect.right, inInclusiveRange(0, 12));
+    expect(editRect.center.dy, numberRect.center.dy);
     expect(
       tester.widgetList<ActionChip>(find.byType(ActionChip)).map(
             (chip) => (chip.label as Text).data,
@@ -269,12 +400,12 @@ void main() {
             .style
             ?.fontSize,
         greaterThan(36));
-    await tester.longPressAt(pointOn('edificio'));
+    await tester.longPressAt(pointOn('pan'));
     await tester.pumpAndSettle();
-    expect(paragraphText(), contains('edificio\u00a0/ es'));
+    expect(paragraphText(), contains('pan\u00a0/ y'));
     await tap(save);
     expect(speech, isEmpty);
-    expect(paragraphText(), contains('edificio\u00a0/ es'));
+    expect(paragraphText(), contains('pan\u00a0/ y'));
     TextSpan? visibleBoundary;
     tester.renderObject<RenderParagraph>(sentence).text.visitChildren((span) {
       if (span is TextSpan && span.text == '\u00a0/') visibleBoundary = span;
@@ -291,7 +422,8 @@ void main() {
     await tap(chunkChip);
     await tap(find.byTooltip('3단계 · 전체 문장 1회 재생'));
     await tap(find.byTooltip('4단계 · 뒷면 뜻 1회 재생'));
-    expect(speech, [text, 'El edificio', 'es antiguo.', text, '오래된 건물입니다.']);
+    expect(edit.hitTestable(), findsNothing);
+    expect(speech, [text, 'Compramos pan', 'y queso.', text, '오래된 건물입니다.']);
     expect(handler.intervals, [const Duration(milliseconds: 500)]);
 
     await openStudy();
@@ -403,7 +535,13 @@ void main() {
 
     await tester.tap(find.byType(BackButton));
     await tester.pumpAndSettle();
-    await tester.tap(find.byTooltip('재생 순서 변경'));
+    final addStepButton = find.byTooltip('읽기 단계 추가');
+    final reorderButton = find.byTooltip('재생 순서 변경');
+    final addRect = tester.getRect(addStepButton);
+    final reorderRect = tester.getRect(reorderButton);
+    expect(reorderRect.left - addRect.right, inInclusiveRange(0, 12));
+    expect(reorderRect.center.dy, addRect.center.dy);
+    await tester.tap(reorderButton);
     await tester.pumpAndSettle();
     final handles = find.byType(ReorderableDelayedDragStartListener);
     final from = tester.getCenter(handles.first);

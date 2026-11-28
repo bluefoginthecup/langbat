@@ -1,11 +1,10 @@
 // lib/screens/main/main_screen.dart
 import 'package:flutter/material.dart';
 import 'home/home_screen.dart';
-import 'account/account_screen.dart';
 import 'input/input_screen.dart';
+import 'my_list/flashcard_set_list_screen.dart';
 import 'my_list/my_list_screen.dart';
-import 'study/study_screen.dart';
-import 'garden/garden_screen.dart';
+import 'study/study_history_screen.dart';
 
 class MainScreen extends StatefulWidget {
   const MainScreen({super.key});
@@ -17,14 +16,12 @@ class MainScreen extends StatefulWidget {
 class _MainScreenState extends State<MainScreen> {
   int _selectedIndex = 0;
 
-  // 각 탭에 해당하는 화면들을 리스트에 저장합니다.
-  final List<Widget> _screens = [
-    HomeScreen(),     // 첫 번째 탭: 홈 화면
-    AccountScreen(),  // 두 번째 탭: 계정 화면
-    InputScreen(),    // 세 번째 탭: 입력 화면
-    MyListScreen(),   // 네 번째 탭: 내 리스트
-    StudyScreen(),    // 다섯 번째 탭: 학습 화면
-    GardenScreen(),   // 여섯 번째 탭: 정원
+  static const _screens = [
+    HomeScreen(),
+    InputScreen(),
+    MyListScreen(),
+    FlashcardSetListScreen(),
+    StudyHistoryScreen(),
   ];
 
   void _onItemTapped(int index) {
@@ -52,10 +49,6 @@ class _MainScreenState extends State<MainScreen> {
             label: '홈',
           ),
           BottomNavigationBarItem(
-            icon: Icon(Icons.account_circle),
-            label: '계정',
-          ),
-          BottomNavigationBarItem(
             icon: Icon(Icons.edit),
             label: '입력',
           ),
@@ -68,10 +61,9 @@ class _MainScreenState extends State<MainScreen> {
             label: '학습',
           ),
           BottomNavigationBarItem(
-              icon: Icon(Icons.park),
-              label: '정원'
+            icon: Icon(Icons.calendar_month_outlined),
+            label: '학습 기록',
           ),
-
         ],
       ),
     );

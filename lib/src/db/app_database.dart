@@ -92,6 +92,18 @@ class StudyEvents extends Table {
   Set<Column> get primaryKey => {id};
 }
 
+class FlashcardStudyDays extends Table {
+  TextColumn get day => text()();
+  TextColumn get setId => text()();
+  TextColumn get setTitle => text()();
+  IntColumn get completedPasses => integer().withDefault(const Constant(0))();
+  IntColumn get activeMilliseconds =>
+      integer().withDefault(const Constant(0))();
+
+  @override
+  Set<Column> get primaryKey => {day, setId};
+}
+
 class PointLogs extends Table {
   TextColumn get id => text()();
   IntColumn get amount => integer()();
@@ -153,6 +165,7 @@ class MediaFiles extends Table {
     FlashcardSetItems,
     StudySessions,
     StudyEvents,
+    FlashcardStudyDays,
     PointLogs,
     GardenCells,
     InventoryItems,
@@ -162,13 +175,21 @@ class MediaFiles extends Table {
 )
 class AppDatabase extends _$AppDatabase {
   AppDatabase._() : super(_openConnection());
+  AppDatabase.forTesting(QueryExecutor executor) : super(executor);
 
   static final AppDatabase instance = AppDatabase._();
 
   factory AppDatabase() => instance;
 
   @override
-  int get schemaVersion => 1;
+  int get schemaVersion => 2;
+
+  @override
+  MigrationStrategy get migration => MigrationStrategy(
+        onUpgrade: (migrator, from, to) async {
+          if (from < 2) await migrator.createTable(flashcardStudyDays);
+        },
+      );
 }
 
 LazyDatabase _openConnection() {

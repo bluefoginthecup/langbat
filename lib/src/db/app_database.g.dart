@@ -2009,6 +2009,323 @@ class StudyEventsCompanion extends UpdateCompanion<StudyEvent> {
   }
 }
 
+class $FlashcardStudyDaysTable extends FlashcardStudyDays
+    with TableInfo<$FlashcardStudyDaysTable, FlashcardStudyDay> {
+  @override
+  final GeneratedDatabase attachedDatabase;
+  final String? _alias;
+  $FlashcardStudyDaysTable(this.attachedDatabase, [this._alias]);
+  static const VerificationMeta _dayMeta = const VerificationMeta('day');
+  @override
+  late final GeneratedColumn<String> day = GeneratedColumn<String>(
+      'day', aliasedName, false,
+      type: DriftSqlType.string, requiredDuringInsert: true);
+  static const VerificationMeta _setIdMeta = const VerificationMeta('setId');
+  @override
+  late final GeneratedColumn<String> setId = GeneratedColumn<String>(
+      'set_id', aliasedName, false,
+      type: DriftSqlType.string, requiredDuringInsert: true);
+  static const VerificationMeta _setTitleMeta =
+      const VerificationMeta('setTitle');
+  @override
+  late final GeneratedColumn<String> setTitle = GeneratedColumn<String>(
+      'set_title', aliasedName, false,
+      type: DriftSqlType.string, requiredDuringInsert: true);
+  static const VerificationMeta _completedPassesMeta =
+      const VerificationMeta('completedPasses');
+  @override
+  late final GeneratedColumn<int> completedPasses = GeneratedColumn<int>(
+      'completed_passes', aliasedName, false,
+      type: DriftSqlType.int,
+      requiredDuringInsert: false,
+      defaultValue: const Constant(0));
+  static const VerificationMeta _activeMillisecondsMeta =
+      const VerificationMeta('activeMilliseconds');
+  @override
+  late final GeneratedColumn<int> activeMilliseconds = GeneratedColumn<int>(
+      'active_milliseconds', aliasedName, false,
+      type: DriftSqlType.int,
+      requiredDuringInsert: false,
+      defaultValue: const Constant(0));
+  @override
+  List<GeneratedColumn> get $columns =>
+      [day, setId, setTitle, completedPasses, activeMilliseconds];
+  @override
+  String get aliasedName => _alias ?? actualTableName;
+  @override
+  String get actualTableName => $name;
+  static const String $name = 'flashcard_study_days';
+  @override
+  VerificationContext validateIntegrity(Insertable<FlashcardStudyDay> instance,
+      {bool isInserting = false}) {
+    final context = VerificationContext();
+    final data = instance.toColumns(true);
+    if (data.containsKey('day')) {
+      context.handle(
+          _dayMeta, day.isAcceptableOrUnknown(data['day']!, _dayMeta));
+    } else if (isInserting) {
+      context.missing(_dayMeta);
+    }
+    if (data.containsKey('set_id')) {
+      context.handle(
+          _setIdMeta, setId.isAcceptableOrUnknown(data['set_id']!, _setIdMeta));
+    } else if (isInserting) {
+      context.missing(_setIdMeta);
+    }
+    if (data.containsKey('set_title')) {
+      context.handle(_setTitleMeta,
+          setTitle.isAcceptableOrUnknown(data['set_title']!, _setTitleMeta));
+    } else if (isInserting) {
+      context.missing(_setTitleMeta);
+    }
+    if (data.containsKey('completed_passes')) {
+      context.handle(
+          _completedPassesMeta,
+          completedPasses.isAcceptableOrUnknown(
+              data['completed_passes']!, _completedPassesMeta));
+    }
+    if (data.containsKey('active_milliseconds')) {
+      context.handle(
+          _activeMillisecondsMeta,
+          activeMilliseconds.isAcceptableOrUnknown(
+              data['active_milliseconds']!, _activeMillisecondsMeta));
+    }
+    return context;
+  }
+
+  @override
+  Set<GeneratedColumn> get $primaryKey => {day, setId};
+  @override
+  FlashcardStudyDay map(Map<String, dynamic> data, {String? tablePrefix}) {
+    final effectivePrefix = tablePrefix != null ? '$tablePrefix.' : '';
+    return FlashcardStudyDay(
+      day: attachedDatabase.typeMapping
+          .read(DriftSqlType.string, data['${effectivePrefix}day'])!,
+      setId: attachedDatabase.typeMapping
+          .read(DriftSqlType.string, data['${effectivePrefix}set_id'])!,
+      setTitle: attachedDatabase.typeMapping
+          .read(DriftSqlType.string, data['${effectivePrefix}set_title'])!,
+      completedPasses: attachedDatabase.typeMapping
+          .read(DriftSqlType.int, data['${effectivePrefix}completed_passes'])!,
+      activeMilliseconds: attachedDatabase.typeMapping.read(
+          DriftSqlType.int, data['${effectivePrefix}active_milliseconds'])!,
+    );
+  }
+
+  @override
+  $FlashcardStudyDaysTable createAlias(String alias) {
+    return $FlashcardStudyDaysTable(attachedDatabase, alias);
+  }
+}
+
+class FlashcardStudyDay extends DataClass
+    implements Insertable<FlashcardStudyDay> {
+  final String day;
+  final String setId;
+  final String setTitle;
+  final int completedPasses;
+  final int activeMilliseconds;
+  const FlashcardStudyDay(
+      {required this.day,
+      required this.setId,
+      required this.setTitle,
+      required this.completedPasses,
+      required this.activeMilliseconds});
+  @override
+  Map<String, Expression> toColumns(bool nullToAbsent) {
+    final map = <String, Expression>{};
+    map['day'] = Variable<String>(day);
+    map['set_id'] = Variable<String>(setId);
+    map['set_title'] = Variable<String>(setTitle);
+    map['completed_passes'] = Variable<int>(completedPasses);
+    map['active_milliseconds'] = Variable<int>(activeMilliseconds);
+    return map;
+  }
+
+  FlashcardStudyDaysCompanion toCompanion(bool nullToAbsent) {
+    return FlashcardStudyDaysCompanion(
+      day: Value(day),
+      setId: Value(setId),
+      setTitle: Value(setTitle),
+      completedPasses: Value(completedPasses),
+      activeMilliseconds: Value(activeMilliseconds),
+    );
+  }
+
+  factory FlashcardStudyDay.fromJson(Map<String, dynamic> json,
+      {ValueSerializer? serializer}) {
+    serializer ??= driftRuntimeOptions.defaultSerializer;
+    return FlashcardStudyDay(
+      day: serializer.fromJson<String>(json['day']),
+      setId: serializer.fromJson<String>(json['setId']),
+      setTitle: serializer.fromJson<String>(json['setTitle']),
+      completedPasses: serializer.fromJson<int>(json['completedPasses']),
+      activeMilliseconds: serializer.fromJson<int>(json['activeMilliseconds']),
+    );
+  }
+  @override
+  Map<String, dynamic> toJson({ValueSerializer? serializer}) {
+    serializer ??= driftRuntimeOptions.defaultSerializer;
+    return <String, dynamic>{
+      'day': serializer.toJson<String>(day),
+      'setId': serializer.toJson<String>(setId),
+      'setTitle': serializer.toJson<String>(setTitle),
+      'completedPasses': serializer.toJson<int>(completedPasses),
+      'activeMilliseconds': serializer.toJson<int>(activeMilliseconds),
+    };
+  }
+
+  FlashcardStudyDay copyWith(
+          {String? day,
+          String? setId,
+          String? setTitle,
+          int? completedPasses,
+          int? activeMilliseconds}) =>
+      FlashcardStudyDay(
+        day: day ?? this.day,
+        setId: setId ?? this.setId,
+        setTitle: setTitle ?? this.setTitle,
+        completedPasses: completedPasses ?? this.completedPasses,
+        activeMilliseconds: activeMilliseconds ?? this.activeMilliseconds,
+      );
+  FlashcardStudyDay copyWithCompanion(FlashcardStudyDaysCompanion data) {
+    return FlashcardStudyDay(
+      day: data.day.present ? data.day.value : this.day,
+      setId: data.setId.present ? data.setId.value : this.setId,
+      setTitle: data.setTitle.present ? data.setTitle.value : this.setTitle,
+      completedPasses: data.completedPasses.present
+          ? data.completedPasses.value
+          : this.completedPasses,
+      activeMilliseconds: data.activeMilliseconds.present
+          ? data.activeMilliseconds.value
+          : this.activeMilliseconds,
+    );
+  }
+
+  @override
+  String toString() {
+    return (StringBuffer('FlashcardStudyDay(')
+          ..write('day: $day, ')
+          ..write('setId: $setId, ')
+          ..write('setTitle: $setTitle, ')
+          ..write('completedPasses: $completedPasses, ')
+          ..write('activeMilliseconds: $activeMilliseconds')
+          ..write(')'))
+        .toString();
+  }
+
+  @override
+  int get hashCode =>
+      Object.hash(day, setId, setTitle, completedPasses, activeMilliseconds);
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      (other is FlashcardStudyDay &&
+          other.day == this.day &&
+          other.setId == this.setId &&
+          other.setTitle == this.setTitle &&
+          other.completedPasses == this.completedPasses &&
+          other.activeMilliseconds == this.activeMilliseconds);
+}
+
+class FlashcardStudyDaysCompanion extends UpdateCompanion<FlashcardStudyDay> {
+  final Value<String> day;
+  final Value<String> setId;
+  final Value<String> setTitle;
+  final Value<int> completedPasses;
+  final Value<int> activeMilliseconds;
+  final Value<int> rowid;
+  const FlashcardStudyDaysCompanion({
+    this.day = const Value.absent(),
+    this.setId = const Value.absent(),
+    this.setTitle = const Value.absent(),
+    this.completedPasses = const Value.absent(),
+    this.activeMilliseconds = const Value.absent(),
+    this.rowid = const Value.absent(),
+  });
+  FlashcardStudyDaysCompanion.insert({
+    required String day,
+    required String setId,
+    required String setTitle,
+    this.completedPasses = const Value.absent(),
+    this.activeMilliseconds = const Value.absent(),
+    this.rowid = const Value.absent(),
+  })  : day = Value(day),
+        setId = Value(setId),
+        setTitle = Value(setTitle);
+  static Insertable<FlashcardStudyDay> custom({
+    Expression<String>? day,
+    Expression<String>? setId,
+    Expression<String>? setTitle,
+    Expression<int>? completedPasses,
+    Expression<int>? activeMilliseconds,
+    Expression<int>? rowid,
+  }) {
+    return RawValuesInsertable({
+      if (day != null) 'day': day,
+      if (setId != null) 'set_id': setId,
+      if (setTitle != null) 'set_title': setTitle,
+      if (completedPasses != null) 'completed_passes': completedPasses,
+      if (activeMilliseconds != null) 'active_milliseconds': activeMilliseconds,
+      if (rowid != null) 'rowid': rowid,
+    });
+  }
+
+  FlashcardStudyDaysCompanion copyWith(
+      {Value<String>? day,
+      Value<String>? setId,
+      Value<String>? setTitle,
+      Value<int>? completedPasses,
+      Value<int>? activeMilliseconds,
+      Value<int>? rowid}) {
+    return FlashcardStudyDaysCompanion(
+      day: day ?? this.day,
+      setId: setId ?? this.setId,
+      setTitle: setTitle ?? this.setTitle,
+      completedPasses: completedPasses ?? this.completedPasses,
+      activeMilliseconds: activeMilliseconds ?? this.activeMilliseconds,
+      rowid: rowid ?? this.rowid,
+    );
+  }
+
+  @override
+  Map<String, Expression> toColumns(bool nullToAbsent) {
+    final map = <String, Expression>{};
+    if (day.present) {
+      map['day'] = Variable<String>(day.value);
+    }
+    if (setId.present) {
+      map['set_id'] = Variable<String>(setId.value);
+    }
+    if (setTitle.present) {
+      map['set_title'] = Variable<String>(setTitle.value);
+    }
+    if (completedPasses.present) {
+      map['completed_passes'] = Variable<int>(completedPasses.value);
+    }
+    if (activeMilliseconds.present) {
+      map['active_milliseconds'] = Variable<int>(activeMilliseconds.value);
+    }
+    if (rowid.present) {
+      map['rowid'] = Variable<int>(rowid.value);
+    }
+    return map;
+  }
+
+  @override
+  String toString() {
+    return (StringBuffer('FlashcardStudyDaysCompanion(')
+          ..write('day: $day, ')
+          ..write('setId: $setId, ')
+          ..write('setTitle: $setTitle, ')
+          ..write('completedPasses: $completedPasses, ')
+          ..write('activeMilliseconds: $activeMilliseconds, ')
+          ..write('rowid: $rowid')
+          ..write(')'))
+        .toString();
+  }
+}
+
 class $PointLogsTable extends PointLogs
     with TableInfo<$PointLogsTable, PointLog> {
   @override
@@ -3513,6 +3830,8 @@ abstract class _$AppDatabase extends GeneratedDatabase {
       $FlashcardSetItemsTable(this);
   late final $StudySessionsTable studySessions = $StudySessionsTable(this);
   late final $StudyEventsTable studyEvents = $StudyEventsTable(this);
+  late final $FlashcardStudyDaysTable flashcardStudyDays =
+      $FlashcardStudyDaysTable(this);
   late final $PointLogsTable pointLogs = $PointLogsTable(this);
   late final $GardenCellsTable gardenCells = $GardenCellsTable(this);
   late final $InventoryItemsTable inventoryItems = $InventoryItemsTable(this);
@@ -3528,6 +3847,7 @@ abstract class _$AppDatabase extends GeneratedDatabase {
         flashcardSetItems,
         studySessions,
         studyEvents,
+        flashcardStudyDays,
         pointLogs,
         gardenCells,
         inventoryItems,
@@ -5133,6 +5453,185 @@ typedef $$StudyEventsTableProcessedTableManager = ProcessedTableManager<
     (StudyEvent, $$StudyEventsTableReferences),
     StudyEvent,
     PrefetchHooks Function({bool sessionId})>;
+typedef $$FlashcardStudyDaysTableCreateCompanionBuilder
+    = FlashcardStudyDaysCompanion Function({
+  required String day,
+  required String setId,
+  required String setTitle,
+  Value<int> completedPasses,
+  Value<int> activeMilliseconds,
+  Value<int> rowid,
+});
+typedef $$FlashcardStudyDaysTableUpdateCompanionBuilder
+    = FlashcardStudyDaysCompanion Function({
+  Value<String> day,
+  Value<String> setId,
+  Value<String> setTitle,
+  Value<int> completedPasses,
+  Value<int> activeMilliseconds,
+  Value<int> rowid,
+});
+
+class $$FlashcardStudyDaysTableFilterComposer
+    extends Composer<_$AppDatabase, $FlashcardStudyDaysTable> {
+  $$FlashcardStudyDaysTableFilterComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  ColumnFilters<String> get day => $composableBuilder(
+      column: $table.day, builder: (column) => ColumnFilters(column));
+
+  ColumnFilters<String> get setId => $composableBuilder(
+      column: $table.setId, builder: (column) => ColumnFilters(column));
+
+  ColumnFilters<String> get setTitle => $composableBuilder(
+      column: $table.setTitle, builder: (column) => ColumnFilters(column));
+
+  ColumnFilters<int> get completedPasses => $composableBuilder(
+      column: $table.completedPasses,
+      builder: (column) => ColumnFilters(column));
+
+  ColumnFilters<int> get activeMilliseconds => $composableBuilder(
+      column: $table.activeMilliseconds,
+      builder: (column) => ColumnFilters(column));
+}
+
+class $$FlashcardStudyDaysTableOrderingComposer
+    extends Composer<_$AppDatabase, $FlashcardStudyDaysTable> {
+  $$FlashcardStudyDaysTableOrderingComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  ColumnOrderings<String> get day => $composableBuilder(
+      column: $table.day, builder: (column) => ColumnOrderings(column));
+
+  ColumnOrderings<String> get setId => $composableBuilder(
+      column: $table.setId, builder: (column) => ColumnOrderings(column));
+
+  ColumnOrderings<String> get setTitle => $composableBuilder(
+      column: $table.setTitle, builder: (column) => ColumnOrderings(column));
+
+  ColumnOrderings<int> get completedPasses => $composableBuilder(
+      column: $table.completedPasses,
+      builder: (column) => ColumnOrderings(column));
+
+  ColumnOrderings<int> get activeMilliseconds => $composableBuilder(
+      column: $table.activeMilliseconds,
+      builder: (column) => ColumnOrderings(column));
+}
+
+class $$FlashcardStudyDaysTableAnnotationComposer
+    extends Composer<_$AppDatabase, $FlashcardStudyDaysTable> {
+  $$FlashcardStudyDaysTableAnnotationComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  GeneratedColumn<String> get day =>
+      $composableBuilder(column: $table.day, builder: (column) => column);
+
+  GeneratedColumn<String> get setId =>
+      $composableBuilder(column: $table.setId, builder: (column) => column);
+
+  GeneratedColumn<String> get setTitle =>
+      $composableBuilder(column: $table.setTitle, builder: (column) => column);
+
+  GeneratedColumn<int> get completedPasses => $composableBuilder(
+      column: $table.completedPasses, builder: (column) => column);
+
+  GeneratedColumn<int> get activeMilliseconds => $composableBuilder(
+      column: $table.activeMilliseconds, builder: (column) => column);
+}
+
+class $$FlashcardStudyDaysTableTableManager extends RootTableManager<
+    _$AppDatabase,
+    $FlashcardStudyDaysTable,
+    FlashcardStudyDay,
+    $$FlashcardStudyDaysTableFilterComposer,
+    $$FlashcardStudyDaysTableOrderingComposer,
+    $$FlashcardStudyDaysTableAnnotationComposer,
+    $$FlashcardStudyDaysTableCreateCompanionBuilder,
+    $$FlashcardStudyDaysTableUpdateCompanionBuilder,
+    (
+      FlashcardStudyDay,
+      BaseReferences<_$AppDatabase, $FlashcardStudyDaysTable, FlashcardStudyDay>
+    ),
+    FlashcardStudyDay,
+    PrefetchHooks Function()> {
+  $$FlashcardStudyDaysTableTableManager(
+      _$AppDatabase db, $FlashcardStudyDaysTable table)
+      : super(TableManagerState(
+          db: db,
+          table: table,
+          createFilteringComposer: () =>
+              $$FlashcardStudyDaysTableFilterComposer($db: db, $table: table),
+          createOrderingComposer: () =>
+              $$FlashcardStudyDaysTableOrderingComposer($db: db, $table: table),
+          createComputedFieldComposer: () =>
+              $$FlashcardStudyDaysTableAnnotationComposer(
+                  $db: db, $table: table),
+          updateCompanionCallback: ({
+            Value<String> day = const Value.absent(),
+            Value<String> setId = const Value.absent(),
+            Value<String> setTitle = const Value.absent(),
+            Value<int> completedPasses = const Value.absent(),
+            Value<int> activeMilliseconds = const Value.absent(),
+            Value<int> rowid = const Value.absent(),
+          }) =>
+              FlashcardStudyDaysCompanion(
+            day: day,
+            setId: setId,
+            setTitle: setTitle,
+            completedPasses: completedPasses,
+            activeMilliseconds: activeMilliseconds,
+            rowid: rowid,
+          ),
+          createCompanionCallback: ({
+            required String day,
+            required String setId,
+            required String setTitle,
+            Value<int> completedPasses = const Value.absent(),
+            Value<int> activeMilliseconds = const Value.absent(),
+            Value<int> rowid = const Value.absent(),
+          }) =>
+              FlashcardStudyDaysCompanion.insert(
+            day: day,
+            setId: setId,
+            setTitle: setTitle,
+            completedPasses: completedPasses,
+            activeMilliseconds: activeMilliseconds,
+            rowid: rowid,
+          ),
+          withReferenceMapper: (p0) => p0
+              .map((e) => (e.readTable(table), BaseReferences(db, table, e)))
+              .toList(),
+          prefetchHooksCallback: null,
+        ));
+}
+
+typedef $$FlashcardStudyDaysTableProcessedTableManager = ProcessedTableManager<
+    _$AppDatabase,
+    $FlashcardStudyDaysTable,
+    FlashcardStudyDay,
+    $$FlashcardStudyDaysTableFilterComposer,
+    $$FlashcardStudyDaysTableOrderingComposer,
+    $$FlashcardStudyDaysTableAnnotationComposer,
+    $$FlashcardStudyDaysTableCreateCompanionBuilder,
+    $$FlashcardStudyDaysTableUpdateCompanionBuilder,
+    (
+      FlashcardStudyDay,
+      BaseReferences<_$AppDatabase, $FlashcardStudyDaysTable, FlashcardStudyDay>
+    ),
+    FlashcardStudyDay,
+    PrefetchHooks Function()>;
 typedef $$PointLogsTableCreateCompanionBuilder = PointLogsCompanion Function({
   required String id,
   required int amount,
@@ -5971,6 +6470,8 @@ class $AppDatabaseManager {
       $$StudySessionsTableTableManager(_db, _db.studySessions);
   $$StudyEventsTableTableManager get studyEvents =>
       $$StudyEventsTableTableManager(_db, _db.studyEvents);
+  $$FlashcardStudyDaysTableTableManager get flashcardStudyDays =>
+      $$FlashcardStudyDaysTableTableManager(_db, _db.flashcardStudyDays);
   $$PointLogsTableTableManager get pointLogs =>
       $$PointLogsTableTableManager(_db, _db.pointLogs);
   $$GardenCellsTableTableManager get gardenCells =>

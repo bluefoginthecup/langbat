@@ -143,9 +143,18 @@ List<int> _automaticChunkEnds(List<RegExpMatch> words, int maxChunks) {
     for (var segment = 1; segment < ends.length; segment++) {
       final start = ends[segment - 1];
       final end = ends[segment];
-      // Keep at least two words on each side of an inferred boundary.
-      for (var i = start + 2; i <= end - 2; i++) {
-        final priority = _boundaryPriority(raw, terms, i, end);
+      // Keep short clauses intact once a stronger boundary has separated them.
+      final allowPhraseBoundary = ends.length == 2 || end - start >= 8;
+      var hasVerb = false;
+      for (var i = start + 1; i <= end - 2; i++) {
+        hasVerb |= _looksLikeFiniteVerb(terms[i - 1]);
+        if (i == start + 1) continue;
+        var priority = _boundaryPriority(raw, terms, i, end);
+        if (priority == 0 &&
+            allowPhraseBoundary &&
+            _hasPhraseBoundary(terms, start, i, end, hasVerb)) {
+          priority = 1;
+        }
         final margin = (i - start < end - i) ? i - start : end - i;
         if (priority > bestPriority ||
             (priority == bestPriority && priority > 0 && margin > bestMargin)) {
@@ -229,6 +238,30 @@ const _verbForms = {
   'dijo',
   'sabe',
   'saben',
+  'acepta',
+  'aceptan',
+  'busca',
+  'buscan',
+  'come',
+  'comen',
+  'compra',
+  'compran',
+  'estudia',
+  'estudian',
+  'habla',
+  'hablan',
+  'lee',
+  'leen',
+  'llega',
+  'llegan',
+  'sale',
+  'salen',
+  'trabaja',
+  'trabajan',
+  'vende',
+  'venden',
+  'vive',
+  'viven',
 };
 const _beforeVerb = {
   'yo',
@@ -261,21 +294,116 @@ const _beforeVerb = {
   'entonces',
 };
 
+const _subjectPhraseStarts = {
+  'el',
+  'la',
+  'los',
+  'las',
+  'un',
+  'una',
+  'unos',
+  'unas',
+  'mi',
+  'mis',
+  'tu',
+  'tus',
+  'su',
+  'sus',
+  'nuestro',
+  'nuestra',
+  'este',
+  'esta',
+  'estos',
+  'estas',
+  'ese',
+  'esa',
+  'esos',
+  'esas',
+};
+const _predicatePrefix = {
+  'me',
+  'te',
+  'se',
+  'nos',
+  'os',
+  'lo',
+  'la',
+  'los',
+  'las',
+  'le',
+  'les',
+  'no',
+  'ya',
+  'también',
+};
+const _phraseOpeners = {
+  'a',
+  'al',
+  'en',
+  'con',
+  'sin',
+  'desde',
+  'hasta',
+  'durante',
+  'para',
+  'por',
+};
+final _infinitive = RegExp(r'^[a-záéíóúüñ]{2,}(?:ar|er|ir)(?:se)?$');
+
+bool _looksLikeFiniteVerb(String term) =>
+    _verbForms.contains(term) || _verbEnding.hasMatch(term);
+
+bool _hasPhraseBoundary(
+  List<String> terms,
+  int start,
+  int at,
+  int end,
+  bool hasVerb,
+) {
+  final before = terms[at - 1];
+  final next = terms[at];
+  // Don't leave an article, a preposition, or a verbal prefix at a cut.
+  if (before.isEmpty ||
+      next.isEmpty ||
+      _subjectPhraseStarts.contains(before) ||
+      _predicatePrefix.contains(before) ||
+      _clauseConnectors.contains(before) ||
+      _phraseOpeners.contains(before) ||
+      before == 'de' ||
+      before == 'del' ||
+      before == 'que') {
+    return false;
+  }
+  if (!hasVerb && _subjectPhraseStarts.contains(terms[start])) {
+    var verb = at;
+    while (verb < end && _predicatePrefix.contains(terms[verb])) {
+      verb++;
+    }
+    return verb < end &&
+        _looksLikeFiniteVerb(terms[verb]) &&
+        !terms.getRange(start, at).contains('que');
+  }
+  return hasVerb &&
+      at - start >= 3 &&
+      _phraseOpeners.contains(next) &&
+      !(next == 'a' && _infinitive.hasMatch(terms[at + 1]));
+}
+
 int _boundaryPriority(List<String> raw, List<String> terms, int i, int end) {
   final preceding = raw[i - 1];
   if (terms[i].isEmpty || terms[i - 1].isEmpty) return 0;
   if (_sentenceEnd.hasMatch(preceding) &&
       !_abbreviations.contains(terms[i - 1])) {
-    return 3;
+    return 4;
   }
-  if (_commaEnd.hasMatch(preceding)) return 2;
+  if (_commaEnd.hasMatch(preceding)) return 3;
   if (!_clauseConnectors.contains(terms[i])) return 0;
 
   // A conjunction between nouns is not a reading boundary. Look for a
   // likely finite verb near the start of the second clause instead.
   for (var j = i + 1; j < end && j <= i + 4; j++) {
     final term = terms[j];
-    if (_verbForms.contains(term) || _verbEnding.hasMatch(term)) return 1;
+    if (_looksLikeFiniteVerb(term)) return 2;
     if (!_beforeVerb.contains(term)) break;
   }
   return 0;
@@ -310,14 +438,32 @@ List<int>? _manualChunkSizes(String text, String? split) {
 class FlashcardReadingSettings {
   const FlashcardReadingSettings({
     this.enabled = false,
-    this.steps = shadowingPreset,
-    this.cardGap = 0.5,
+    this.steps = defaultPreset,
+    this.cardGap = defaultCardGap,
     this.cloudMeaning = false,
     this.cacheOnly = false,
-    this.autoPrepareSegments = false,
+    this.autoPrepareSegments = defaultAutoPrepareSegments,
     this.splits = const {},
     this.cardBoundaries = const {},
   });
+
+  static const defaultCardGap = 3.0;
+  static const defaultAutoPrepareSegments = true;
+  static const defaultChunkStep = FlashcardReadingStep(
+    kind: FlashcardReadingKind.chunks,
+    repeat: 5,
+    speed: 0.8,
+    pieceGap: 5,
+    repeatGap: 3,
+    afterGap: 3,
+    chunkCount: 4,
+  );
+  static const defaultPreset = [
+    FlashcardReadingStep(speed: 0.8),
+    FlashcardReadingStep(kind: FlashcardReadingKind.meaning),
+    defaultChunkStep,
+    FlashcardReadingStep(speed: 0.7),
+  ];
 
   static const shadowingPreset = [
     FlashcardReadingStep(speed: 0.6, afterGap: 5),
@@ -417,13 +563,14 @@ class FlashcardReadingSettings {
         .toList();
     return FlashcardReadingSettings(
       enabled: json['enabled'] == true,
-      steps: steps == null || steps.isEmpty ? shadowingPreset : steps,
-      cardGap: ((json['cardGap'] as num?)?.toDouble() ?? 0.5)
+      steps: steps == null || steps.isEmpty ? defaultPreset : steps,
+      cardGap: ((json['cardGap'] as num?)?.toDouble() ?? defaultCardGap)
           .clamp(0, 20)
           .toDouble(),
       cloudMeaning: json['cloudMeaning'] == true,
       cacheOnly: json['cacheOnly'] == true,
-      autoPrepareSegments: json['autoPrepareSegments'] == true,
+      autoPrepareSegments:
+          json['autoPrepareSegments'] as bool? ?? defaultAutoPrepareSegments,
       splits: Map<String, String>.from((json['splits'] as Map?) ?? {}),
       cardBoundaries: (json['cardBoundaries'] as Map<String, dynamic>? ?? {})
           .map((key, value) => MapEntry(key, (value as List?)?.cast<int>())),

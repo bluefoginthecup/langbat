@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_tts/flutter_tts.dart';
@@ -8,13 +9,17 @@ import 'package:intl/intl.dart' show DateFormat, NumberFormat;
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:langbat/features/photo_flashcards/data/eleven_labs_tts_service.dart';
 import 'package:langbat/services/audio_handler.dart';
-import 'package:langbat/services/point_service.dart';
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:langbat/src/repos/flashcard_repository.dart';
+import 'package:langbat/src/repos/local_models.dart';
+import 'package:langbat/src/repos/study_repository.dart';
+import 'package:langbat/src/services/flashcard_study_tracker.dart';
 
 import 'flashcard_reading.dart';
 import 'flashcard_reading_settings_screen.dart';
 import 'flashcard_step_editor.dart';
+
+typedef _RoutinePosition = ({int card, int step, int repeat, int piece});
 
 class FlashcardStudyScreen extends StatefulWidget {
   final List<Map<String, dynamic>> flashcards;
@@ -22,10 +27,14 @@ class FlashcardStudyScreen extends StatefulWidget {
   const FlashcardStudyScreen({
     super.key,
     required this.flashcards,
+    this.set,
+    this.studyRepository,
     this.elevenLabs = const ElevenLabsTtsService(),
   });
 
   final ElevenLabsTtsService elevenLabs;
+  final LocalFlashcardSet? set;
+  final StudyRepository? studyRepository;
 
   @override
   _FlashcardStudyScreenState createState() => _FlashcardStudyScreenState();
@@ -43,13 +52,20 @@ class _FlashcardStudyScreenState extends State<FlashcardStudyScreen> {
   bool _isPaused = false;
   int? _previewStepIndex;
   int? _activeRoutineStepIndex;
+  _RoutinePosition? _routinePosition;
+  bool _routineHadAudioError = false;
+  bool _announcedCompletion = false;
+  FlashcardStudyTracker? _studyTracker;
+  Future<void>? _pendingPlaybackStop;
   int _playbackGeneration = 0;
   String? _editingCardKey;
   List<int>? _draftBoundaries;
   List<int>? _draftStepOrder;
   final FlutterTts _flutterTts = FlutterTts();
   ElevenLabsTtsService get _elevenLabs => widget.elevenLabs;
-  final FlashcardRepository _flashcardRepository = FlashcardRepository();
+  late final _flashcardRepository =
+      FlashcardRepository(db: widget.studyRepository?.db);
+  late final _studyRepository = widget.studyRepository ?? StudyRepository();
   bool get _ttsEnabled => true;
   String _frontLanguage = "es-ES";
   String _backLanguage = "ko-KR";
@@ -78,11 +94,25 @@ class _FlashcardStudyScreenState extends State<FlashcardStudyScreen> {
 
   Timer? _countdownTimer;
   Duration? _remainingTime;
+  TTSBackgroundHandler? _mediaHandler;
+  late final _mediaCommand = _handleMediaCommand;
 
   @override
   void initState() {
     super.initState();
     _cards = List.from(widget.flashcards);
+    if (widget.set case final set?) {
+      _studyTracker = FlashcardStudyTracker(
+        cardCount: _cards.length,
+        persist: (days) => _studyRepository.recordFlashcardStudy(
+          setId: set.id,
+          setTitle: set.title,
+          days: days,
+        ),
+      );
+      _mediaHandler = ttsBackgroundHandler;
+      _mediaHandler?.onFlashcardCommand = _mediaCommand;
+    }
     if (!_ttsEnabled) {
       _initializeTTSSettings();
       return;
@@ -153,10 +183,12 @@ class _FlashcardStudyScreenState extends State<FlashcardStudyScreen> {
     _isPlaying = false;
     _isPaused = false;
     _stopCountdown();
+    final saving = _pauseStudyRecord();
     if (_ttsEnabled) {
       await _flutterTts.stop();
-      await ttsBackgroundHandler?.stop();
+      await ttsBackgroundHandler?.stopPlayback();
     }
+    await saving;
   }
 
   @override
@@ -165,9 +197,13 @@ class _FlashcardStudyScreenState extends State<FlashcardStudyScreen> {
     _isPlaying = false;
     _isPaused = false;
     _stopCountdown();
+    unawaited(_pauseStudyRecord());
+    if (_mediaHandler?.onFlashcardCommand == _mediaCommand) {
+      _mediaHandler?.onFlashcardCommand = null;
+    }
     if (_ttsEnabled) {
       _flutterTts.stop();
-      ttsBackgroundHandler?.stop();
+      ttsBackgroundHandler?.stopPlayback();
     }
     super.dispose();
   }
@@ -250,46 +286,26 @@ class _FlashcardStudyScreenState extends State<FlashcardStudyScreen> {
                     onTap: editing || reordering
                         ? null
                         : () => setState(() => _showMeaning = !_showMeaning),
-                    child: Stack(
-                      children: [
-                        Positioned.fill(
-                          child: _FlashcardContent(
-                            text: displayText,
-                            imageUrl: imageUrl,
-                            hasImage: hasImage,
-                            isLandscape: isLandscape,
-                            isTablet: isTablet,
-                            maxFontSize: _fontSize,
-                            boundaries: boundaries,
-                            onWordHeld:
-                                !_showMeaning && canEditChunks && !reordering
-                                    ? (offset) => _beginChunkEdit(
-                                          currentCard,
-                                          afterWord: offset,
-                                        )
-                                    : null,
-                            onBoundaryRemoved: editing
-                                ? (offset) => setState(() {
-                                      _draftBoundaries = [...boundaries]
-                                        ..remove(offset);
-                                    })
-                                : null,
-                          ),
-                        ),
-                        if (canEditChunks &&
-                            !_showMeaning &&
-                            !editing &&
-                            !reordering)
-                          PositionedDirectional(
-                            top: 0,
-                            end: 0,
-                            child: IconButton(
-                              tooltip: '구간 편집',
-                              onPressed: () => _beginChunkEdit(currentCard),
-                              icon: const Icon(Icons.edit_outlined, size: 19),
-                            ),
-                          ),
-                      ],
+                    child: _FlashcardContent(
+                      text: displayText,
+                      imageUrl: imageUrl,
+                      hasImage: hasImage,
+                      isLandscape: isLandscape,
+                      isTablet: isTablet,
+                      maxFontSize: _fontSize,
+                      boundaries: boundaries,
+                      onWordHeld: !_showMeaning && canEditChunks && !reordering
+                          ? (offset) => _beginChunkEdit(
+                                currentCard,
+                                afterWord: offset,
+                              )
+                          : null,
+                      onBoundaryRemoved: editing
+                          ? (offset) => setState(() {
+                                _draftBoundaries = [...boundaries]
+                                  ..remove(offset);
+                              })
+                          : null,
                     ),
                   ),
                 ),
@@ -317,8 +333,12 @@ class _FlashcardStudyScreenState extends State<FlashcardStudyScreen> {
           ),
         ),
         bottomNavigationBar: editing
-            ? _chunkEditBar(frontText)
-            : _playbackBar(enabled: !reordering),
+            ? _chunkEditBar(frontText, boundaries.length)
+            : _playbackBar(
+                enabled: !reordering,
+                onEditCard:
+                    canEditChunks ? () => _beginChunkEdit(currentCard) : null,
+              ),
       ),
     );
   }
@@ -335,6 +355,11 @@ class _FlashcardStudyScreenState extends State<FlashcardStudyScreen> {
     }
 
     final generation = ++_playbackGeneration;
+    final firstCard = _currentIndex;
+    if (_routinePosition?.card != firstCard) {
+      _routinePosition = (card: firstCard, step: 0, repeat: 0, piece: 0);
+      _routineHadAudioError = false;
+    }
     setState(() {
       _previewStepIndex = null;
       _activeRoutineStepIndex = null;
@@ -346,16 +371,13 @@ class _FlashcardStudyScreenState extends State<FlashcardStudyScreen> {
       }
     });
 
+    await _pendingPlaybackStop;
+    if (!_isCurrentPlayback(generation)) return;
     if (_remainingTime != null) _startCountdown();
     await ttsBackgroundHandler?.beginContinuousSession();
 
-    int index = _currentIndex;
-    while (_isPlaying && generation == _playbackGeneration) {
-      if (_isPaused) {
-        await Future.delayed(const Duration(milliseconds: 200));
-        continue;
-      }
-
+    int index = firstCard;
+    while (_isCurrentPlayback(generation)) {
       if (_remainingTime != null && _remainingTime!.inSeconds <= 0) break;
 
       await _playCard(index, generation);
@@ -364,9 +386,8 @@ class _FlashcardStudyScreenState extends State<FlashcardStudyScreen> {
     }
 
     if (generation != _playbackGeneration) return;
-    await _flutterTts.stop();
-    if (generation != _playbackGeneration) return;
-    await ttsBackgroundHandler?.stop();
+    unawaited(_pauseStudyRecord());
+    await (_pendingPlaybackStop = _stopPlaybackAudio());
     if (generation != _playbackGeneration) return;
     _stopCountdown();
 
@@ -378,29 +399,65 @@ class _FlashcardStudyScreenState extends State<FlashcardStudyScreen> {
     });
   }
 
-  void _pauseTTS() {
+  void _pauseTTS({bool keepMediaControls = false}) {
     if (!_isPlaying) return;
     _playbackGeneration += 1;
     _stopCountdown();
+    unawaited(_pauseStudyRecord());
     setState(() {
-      _isPaused = _previewStepIndex == null;
+      _isPaused = _previewStepIndex == null || _routinePosition != null;
       _previewStepIndex = null;
       _activeRoutineStepIndex = null;
       _isPlaying = false;
     });
     if (_ttsEnabled) {
-      _flutterTts.stop();
-      ttsBackgroundHandler?.stop();
+      _pendingPlaybackStop =
+          _stopPlaybackAudio(keepMediaControls: keepMediaControls);
     }
   }
 
-  void _resumeTTS() {
-    if (!_isPaused) return;
-    setState(() {
-      _isPaused = false;
-      _isPlaying = true;
-    });
-    _startTTS(preserveRemainingTime: true);
+  Future<void> _stopPlaybackAudio({bool keepMediaControls = false}) async {
+    await _pendingPlaybackStop;
+    try {
+      await Future.wait([
+        _flutterTts.stop(),
+        if (ttsBackgroundHandler case final handler?)
+          keepMediaControls ? handler.pausePlayback() : handler.stopPlayback(),
+      ]);
+    } catch (error) {
+      debugPrint('Flashcard audio failed to stop: $error');
+    }
+  }
+
+  Future<void> _handleMediaCommand(TtsMediaCommand command) async {
+    if (!mounted) return;
+    if (command == TtsMediaCommand.play) {
+      if (!_isPlaying && _editingCardKey == null && _draftStepOrder == null) {
+        _startTTS(preserveRemainingTime: _isPaused);
+      }
+    } else {
+      if (_isPlaying) {
+        _pauseTTS(keepMediaControls: command == TtsMediaCommand.pause);
+      } else if (command == TtsMediaCommand.stop) {
+        _pendingPlaybackStop = _stopPlaybackAudio();
+      }
+      await _pendingPlaybackStop;
+    }
+  }
+
+  Future<void> _pauseStudyRecord() async {
+    _studyTracker?.pause();
+    await _studyTracker?.flush();
+  }
+
+  Future<T> _duringStudy<T>(Future<T> Function() action) async {
+    final tracker = _previewStepIndex == null ? _studyTracker : null;
+    final token = tracker?.beginActivity();
+    try {
+      return await action();
+    } finally {
+      if (token != null) tracker!.finishActivity(token);
+    }
   }
 
   Future<void> saveTTSSettingsLocally() async {
@@ -488,8 +545,8 @@ class _FlashcardStudyScreenState extends State<FlashcardStudyScreen> {
 
   Future<void> _openSettings() async {
     if (_isPlaying) _pauseTTS();
-    await Navigator.of(context).push<void>(
-      MaterialPageRoute<void>(
+    final restart = await Navigator.of(context).push<bool>(
+      MaterialPageRoute<bool>(
         builder: (context) => StatefulBuilder(
           builder: (settingsContext, refresh) {
             void update(VoidCallback change) {
@@ -505,7 +562,13 @@ class _FlashcardStudyScreenState extends State<FlashcardStudyScreen> {
             return FlashcardReadingSettingsScreen(
               settings: _advancedReading,
               onPreset: (steps) => update(() {
-                _saveAdvancedReading(_advancedReading.copyWith(steps: steps));
+                _saveAdvancedReading(_advancedReading.copyWith(
+                  steps: steps,
+                  cardGap:
+                      identical(steps, FlashcardReadingSettings.defaultPreset)
+                          ? FlashcardReadingSettings.defaultCardGap
+                          : null,
+                ));
               }),
               onEditStep: edit,
               onAddStep: () => edit(_advancedReading.steps.length),
@@ -513,6 +576,7 @@ class _FlashcardStudyScreenState extends State<FlashcardStudyScreen> {
                 _advancedReading = _advancedReading.copyWith(cardGap: gap);
               }),
               onCardGapSaved: (_) => _saveAdvancedReading(_advancedReading),
+              onRestartCard: () => Navigator.of(settingsContext).pop(true),
               audioOptions: _audioOptions(settingsContext, update),
               studyOptions: _studyOptions(update),
             );
@@ -520,7 +584,13 @@ class _FlashcardStudyScreenState extends State<FlashcardStudyScreen> {
         ),
       ),
     );
-    if (mounted) await _saveAdvancedReading(_advancedReading);
+    if (!mounted) return;
+    await _saveAdvancedReading(_advancedReading);
+    if (mounted && restart == true) {
+      _routinePosition = null;
+      _routineHadAudioError = false;
+      _startTTS(preserveRemainingTime: _isPaused);
+    }
   }
 
   String _cardSplitKey(Map<String, dynamic> card, String sentence) {
@@ -536,7 +606,7 @@ class _FlashcardStudyScreenState extends State<FlashcardStudyScreen> {
         ? playingStep!
         : _advancedReading.steps.firstWhere(
             (step) => step.kind == FlashcardReadingKind.chunks,
-            orElse: () => FlashcardReadingSettings.shadowingPreset[1],
+            orElse: () => FlashcardReadingSettings.defaultChunkStep,
           );
     final automatic = step.pieces(sentence);
     return [
@@ -576,6 +646,27 @@ class _FlashcardStudyScreenState extends State<FlashcardStudyScreen> {
   }
 
   Future<void> _saveAdvancedReading(FlashcardReadingSettings settings) async {
+    final position = _routinePosition;
+    if (position != null) {
+      if (!listEquals(_advancedReading.steps, settings.steps)) {
+        _routinePosition = null;
+        _routineHadAudioError = false;
+      } else if (position.step < settings.steps.length &&
+          settings.steps[position.step].kind == FlashcardReadingKind.chunks) {
+        final card = _cards[position.card];
+        final text = (card['text'] as String? ?? '').trim();
+        final key = _cardSplitKey(card, text);
+        if (!listEquals(_advancedReading.manualBoundaries(key, text),
+            settings.manualBoundaries(key, text))) {
+          _routinePosition = (
+            card: position.card,
+            step: position.step,
+            repeat: position.repeat,
+            piece: 0,
+          );
+        }
+      }
+    }
     setState(() => _advancedReading = settings);
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(_advancedReadingKey, jsonEncode(settings.toJson()));
@@ -998,12 +1089,15 @@ class _FlashcardStudyScreenState extends State<FlashcardStudyScreen> {
   }
 
   void _toggleShuffle(bool enabled) {
-    if (_previewStepIndex != null) _pauseTTS();
+    if (_isPlaying) _pauseTTS();
     setState(() {
       _shuffleEnabled = enabled;
       if (enabled) {
         _cards.shuffle();
         _currentIndex = 0;
+        _routinePosition = null;
+        _routineHadAudioError = false;
+        _studyTracker?.resetPass();
       }
     });
     saveTTSSettingsLocally();
@@ -1017,9 +1111,10 @@ class _FlashcardStudyScreenState extends State<FlashcardStudyScreen> {
         _isPlaying = false;
         _isPaused = false;
         _previewStepIndex = null;
+        unawaited(_pauseStudyRecord());
         if (_ttsEnabled) {
           _flutterTts.stop();
-          ttsBackgroundHandler?.stop();
+          ttsBackgroundHandler?.stopPlayback();
         }
         _stopCountdown();
         _remainingTime = null;
@@ -1063,14 +1158,21 @@ class _FlashcardStudyScreenState extends State<FlashcardStudyScreen> {
 
   Future<void> _jumpToCard(int index) async {
     final target = index.clamp(0, _cards.length - 1);
+    if (target == _currentIndex) return;
     final previewing = _previewStepIndex != null;
     final restartPlayback = _isPlaying && !previewing;
     final generation = ++_playbackGeneration;
     _isPlaying = false;
     _previewStepIndex = null;
+    _routinePosition = null;
+    _routineHadAudioError = false;
+    _studyTracker?.resetPass();
+    unawaited(_pauseStudyRecord());
+    await _pendingPlaybackStop;
+    if (!mounted || generation != _playbackGeneration) return;
     await _flutterTts.stop();
     if (previewing) {
-      await ttsBackgroundHandler?.stop();
+      await ttsBackgroundHandler?.stopPlayback();
     } else {
       await ttsBackgroundHandler?.interrupt();
     }
@@ -1098,7 +1200,7 @@ class _FlashcardStudyScreenState extends State<FlashcardStudyScreen> {
     _jumpToCard(target);
   }
 
-  Widget _playbackBar({required bool enabled}) {
+  Widget _playbackBar({required bool enabled, VoidCallback? onEditCard}) {
     final remaining = _remainingTime;
     final seconds =
         remaining?.inSeconds.remainder(60).toString().padLeft(2, '0');
@@ -1123,6 +1225,18 @@ class _FlashcardStudyScreenState extends State<FlashcardStudyScreen> {
             onPressed: enabled && _cards.length > 1 ? _chooseCard : null,
             child: Text('${_currentIndex + 1} / ${_cards.length}'),
           ),
+          if (onEditCard != null)
+            Visibility(
+              visible: enabled && !_showMeaning,
+              maintainSize: true,
+              maintainAnimation: true,
+              maintainState: true,
+              child: IconButton(
+                tooltip: '구간 편집',
+                onPressed: onEditCard,
+                icon: const Icon(Icons.edit_outlined, size: 19),
+              ),
+            ),
           IconButton(
             tooltip: '다음 카드',
             icon: const Icon(Icons.chevron_right),
@@ -1130,21 +1244,23 @@ class _FlashcardStudyScreenState extends State<FlashcardStudyScreen> {
                 ? _goToNextCard
                 : null,
           ),
-          if (remaining != null && _isPlaying)
+          if (remaining != null && _isPlaying && _previewStepIndex == null)
             Text('${remaining.inMinutes}:$seconds'),
         ],
       ),
     );
   }
 
-  Widget _chunkEditBar(String sentence) => SafeArea(
+  Widget _chunkEditBar(String sentence, int boundaryCount) => SafeArea(
         top: false,
         child: Padding(
           padding: const EdgeInsets.symmetric(horizontal: 12),
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              const Text('단어를 길게 눌러 나누고, /를 눌러 지우세요.'),
+              Text(_draftBoundaries == null && boundaryCount == 0
+                  ? '자동 분할 경계가 없어요. 단어를 길게 눌러 나누세요.'
+                  : '단어를 길게 눌러 나누고, /를 눌러 지우세요.'),
               Row(
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
@@ -1206,10 +1322,8 @@ class _FlashcardStudyScreenState extends State<FlashcardStudyScreen> {
     }
     if (_isPlaying) {
       _pauseTTS();
-    } else if (_isPaused) {
-      _resumeTTS();
     } else {
-      _startTTS();
+      _startTTS(preserveRemainingTime: _isPaused);
     }
   }
 
@@ -1220,8 +1334,10 @@ class _FlashcardStudyScreenState extends State<FlashcardStudyScreen> {
         timer.cancel();
         return;
       }
-      if (_remainingTime == null || _remainingTime!.inSeconds <= 0) {
+      if (_remainingTime == null ||
+          _remainingTime! <= const Duration(seconds: 1)) {
         timer.cancel();
+        _pauseTTS();
         setState(() {
           _isPlaying = false;
           _isPaused = false;
@@ -1320,7 +1436,7 @@ class _FlashcardStudyScreenState extends State<FlashcardStudyScreen> {
     }
   }
 
-  Future<void> _speakPiece({
+  Future<bool> _speakPiece({
     required ReadingPiece piece,
     required int sentenceLength,
     required int generation,
@@ -1328,39 +1444,41 @@ class _FlashcardStudyScreenState extends State<FlashcardStudyScreen> {
     required double speed,
     required GeneratedTtsAudio? audio,
   }) async {
-    if (!_isCurrentPlayback(generation)) return;
+    if (!_isCurrentPlayback(generation)) return false;
     final whole = piece.start == 0 && piece.end == sentenceLength;
     final range =
         whole ? null : audio?.alignment?.segmentRange(piece.start, piece.end);
     final handler = ttsBackgroundHandler;
     if (handler != null && audio != null && (whole || range != null)) {
       try {
-        final completed = await handler.playLocalFile(
-          path: audio.absolutePath,
-          title: piece.text,
-          range: range,
-          startOffset: Duration(milliseconds: _elevenLabsStartOffsetMs),
-          speed: speed / audio.synthesisSpeed,
-        );
+        final completed = await _duringStudy(() => handler.playLocalFile(
+              path: audio.absolutePath,
+              title: piece.text,
+              range: range,
+              startOffset: Duration(milliseconds: _elevenLabsStartOffsetMs),
+              speed: speed / audio.synthesisSpeed,
+            ));
         if (completed) _lastElevenLabsError = null;
-        return;
+        return completed;
       } catch (error) {
-        if (!_isCurrentPlayback(generation)) return;
+        if (!_isCurrentPlayback(generation)) return false;
         await handler.interrupt();
         _reportElevenLabsError(error);
       }
     }
 
-    if (!_isCurrentPlayback(generation)) return;
+    if (!_isCurrentPlayback(generation)) return false;
     await handler?.configureSpeechSession();
-    if (!_isCurrentPlayback(generation)) return;
+    if (!_isCurrentPlayback(generation)) return false;
     await _applyTtsVoice(
       language: front ? _frontLanguage : _backLanguage,
       voice: front ? _frontVoice : _backVoice,
     );
-    if (!_isCurrentPlayback(generation)) return;
+    if (!_isCurrentPlayback(generation)) return false;
     await _flutterTts.setSpeechRate(speed * 0.5);
-    if (_isCurrentPlayback(generation)) await _flutterTts.speak(piece.text);
+    if (!_isCurrentPlayback(generation)) return false;
+    final result = await _duringStudy(() => _flutterTts.speak(piece.text));
+    return result != 0 && result != false;
   }
 
   void _reportElevenLabsError(Object error) {
@@ -1381,14 +1499,19 @@ class _FlashcardStudyScreenState extends State<FlashcardStudyScreen> {
     }
   }
 
-  Future<bool> _waitForTransition(int generation, double seconds) async {
+  Future<bool> _waitForTransition(
+    int generation,
+    double seconds, {
+    bool track = true,
+  }) async {
     if (!_isCurrentPlayback(generation)) return false;
     if (seconds == 0) return true;
     final total = Duration(milliseconds: (seconds * 1000).round());
     final handler = ttsBackgroundHandler;
-    final completed = handler == null
-        ? await Future<bool>.delayed(total, () => true)
-        : await handler.playSilentInterval(total);
+    Future<bool> wait() => handler == null
+        ? Future<bool>.delayed(total, () => true)
+        : handler.playSilentInterval(total);
+    final completed = await (track ? _duringStudy(wait) : wait());
 
     return completed && _isCurrentPlayback(generation);
   }
@@ -1397,36 +1520,26 @@ class _FlashcardStudyScreenState extends State<FlashcardStudyScreen> {
     if (!mounted) return;
     if (generation != _playbackGeneration) return;
     if (index < 0 || index >= _cards.length) return;
+    if (_routinePosition?.card != index) {
+      _routinePosition = (card: index, step: 0, repeat: 0, piece: 0);
+      _routineHadAudioError = false;
+    }
     if (mounted) setState(() => _currentIndex = index);
 
     try {
       await _readCard(index, generation);
     } catch (error) {
       debugPrint('Flashcard playback failed: $error');
+      if (_isCurrentPlayback(generation)) _studyTracker?.resetPass();
       await Future<void>.delayed(const Duration(milliseconds: 500));
     }
     if (!_isCurrentPlayback(generation)) return;
 
+    _routinePosition = null;
     _playCount++;
 
     if (_currentIndex == _cards.length - 1) {
       await _givePoints();
-      if (mounted) {
-        showDialog(
-          context: context,
-          builder: (context) => AlertDialog(
-            title: const Text("학습 완료!"),
-            content: const Text("모든 카드를 학습했어요."),
-            actions: [
-              TextButton(
-                onPressed: () => Navigator.of(context).pop(),
-                child: const Text("확인"),
-              ),
-            ],
-          ),
-        );
-      }
-      return;
     }
   }
 
@@ -1445,14 +1558,16 @@ class _FlashcardStudyScreenState extends State<FlashcardStudyScreen> {
     final generation = ++_playbackGeneration;
     final cardIndex = _currentIndex;
     _stopCountdown();
+    unawaited(_pauseStudyRecord());
     setState(() {
       _previewStepIndex = stepIndex;
       _activeRoutineStepIndex = null;
       _isPlaying = true;
       _isPaused = false;
-      _remainingTime = null;
     });
     try {
+      await _pendingPlaybackStop;
+      if (!_isCurrentPlayback(generation)) return;
       await _flutterTts.stop();
       if (!_isCurrentPlayback(generation)) return;
       await ttsBackgroundHandler?.interrupt();
@@ -1465,8 +1580,9 @@ class _FlashcardStudyScreenState extends State<FlashcardStudyScreen> {
         setState(() {
           _previewStepIndex = null;
           _isPlaying = false;
+          _isPaused = _routinePosition != null;
         });
-        await ttsBackgroundHandler?.stop();
+        await (_pendingPlaybackStop = _stopPlaybackAudio());
       }
     }
   }
@@ -1486,14 +1602,18 @@ class _FlashcardStudyScreenState extends State<FlashcardStudyScreen> {
     final activeSteps = previewStep == null
         ? [for (final index in activeIndices) advanced.steps[index]]
         : [previewStep];
+    final resume = previewStep == null ? _routinePosition : null;
     final audioBySide = <bool, GeneratedTtsAudio?>{};
     var attemptedSegmentPreparation = false;
     if (activeSteps.isEmpty) {
-      await _waitForTransition(generation, 0.5);
+      if (previewStep == null) _studyTracker?.resetPass();
+      await _waitForTransition(generation, 0.5, track: false);
       return;
     }
     for (var i = 0; i < activeSteps.length; i++) {
       if (!_isCurrentPlayback(generation)) return;
+      final stepIndex = previewStep == null ? activeIndices[i] : 0;
+      if (resume != null && stepIndex < resume.step) continue;
       final step = activeSteps[i];
       final front = step.kind != FlashcardReadingKind.meaning;
       final text = front ? frontText : backText;
@@ -1502,9 +1622,20 @@ class _FlashcardStudyScreenState extends State<FlashcardStudyScreen> {
         boundaryOffsets:
             front ? advanced.manualBoundaries(cardKey, text) : null,
       );
+      final isResumingStep = resume != null && stepIndex == resume.step;
+      final firstRepeat = isResumingStep ? resume.repeat : 0;
+      final firstPiece = isResumingStep ? resume.piece : 0;
+      if (previewStep == null) {
+        _routinePosition = (
+          card: index,
+          step: stepIndex,
+          repeat: firstRepeat,
+          piece: firstPiece
+        );
+      }
       setState(() {
         _showMeaning = !front;
-        if (previewStep == null) _activeRoutineStepIndex = activeIndices[i];
+        if (previewStep == null) _activeRoutineStepIndex = stepIndex;
       });
       GeneratedTtsAudio? audio;
       if (!step.deviceVoice) {
@@ -1529,11 +1660,14 @@ class _FlashcardStudyScreenState extends State<FlashcardStudyScreen> {
         }
       }
       final repeats = previewStep == null ? step.repeat : 1;
-      for (var repeat = 0; repeat < repeats; repeat++) {
-        for (var j = 0; j < pieces.length; j++) {
+      for (var repeat = firstRepeat; repeat < repeats; repeat++) {
+        for (var j = repeat == firstRepeat ? firstPiece : 0;
+            j < pieces.length;
+            j++) {
           if (!_isCurrentPlayback(generation)) return;
+          var listened = false;
           try {
-            await _speakPiece(
+            listened = await _speakPiece(
               piece: pieces[j],
               sentenceLength: text.length,
               generation: generation,
@@ -1544,7 +1678,31 @@ class _FlashcardStudyScreenState extends State<FlashcardStudyScreen> {
           } catch (error) {
             debugPrint('Flashcard playback failed: $error');
           }
-          if (j + 1 < pieces.length &&
+          if (!_isCurrentPlayback(generation)) return;
+          final hasNextPiece = j + 1 < pieces.length;
+          if (previewStep == null) {
+            _routineHadAudioError |= !listened;
+            // Keep the current piece until it finishes. Pausing in a gap
+            // should resume at the next piece rather than replay finished audio.
+            _routinePosition = hasNextPiece
+                ? (card: index, step: stepIndex, repeat: repeat, piece: j + 1)
+                : repeat + 1 < repeats
+                    ? (
+                        card: index,
+                        step: stepIndex,
+                        repeat: repeat + 1,
+                        piece: 0
+                      )
+                    : (
+                        card: index,
+                        step: i + 1 < activeIndices.length
+                            ? activeIndices[i + 1]
+                            : advanced.steps.length,
+                        repeat: 0,
+                        piece: 0,
+                      );
+          }
+          if (hasNextPiece &&
               !await _waitForTransition(generation, step.effectivePieceGap)) {
             return;
           }
@@ -1557,14 +1715,29 @@ class _FlashcardStudyScreenState extends State<FlashcardStudyScreen> {
       if (previewStep != null) return;
       if (!_isCurrentPlayback(generation)) return;
       setState(() => _activeRoutineStepIndex = null);
-      final gap = i + 1 < activeSteps.length ? step.afterGap : advanced.cardGap;
+      final lastStep = i + 1 == activeSteps.length;
+      if (lastStep) {
+        final tracker = _studyTracker;
+        if (tracker != null) {
+          final completed =
+              tracker.finishCard(index, listened: !_routineHadAudioError);
+          unawaited(tracker.flush());
+          if (completed && !_announcedCompletion && mounted) {
+            _announcedCompletion = true;
+            ScaffoldMessenger.of(context).showSnackBar(
+              const SnackBar(content: Text('플래시카드 세트 1회 완주')),
+            );
+          }
+        }
+      }
+      final gap = lastStep ? advanced.cardGap : step.afterGap;
       if (!await _waitForTransition(generation, gap)) return;
     }
   }
 
   Future<void> _givePoints() async {
     if (_playCount == 0) return;
-    await PointService.addPoint(
+    await _studyRepository.addPointLog(
       type: '플래시카드 학습',
       amount: _playCount,
       description: '플래시카드 $_playCount장 학습',
@@ -1636,35 +1809,32 @@ class _ReadingStepChipsState extends State<_ReadingStepChips> {
     while (_chipKeys.length < widget.steps.length) {
       _chipKeys.add(GlobalKey());
     }
-    return Row(
-      children: [
-        Expanded(
-          child: SingleChildScrollView(
-            scrollDirection: Axis.horizontal,
-            child: Row(
-              children: [
-                for (var i = 0; i < widget.steps.length; i++)
-                  Padding(
-                    key: _chipKeys[i],
-                    padding: const EdgeInsetsDirectional.only(end: 6),
-                    child: _chip(context, i),
-                  ),
-                IconButton(
-                  tooltip: '읽기 단계 추가',
-                  icon: const Icon(Icons.add, size: 19),
-                  onPressed: widget.onAdd,
-                ),
-              ],
+    return Align(
+      alignment: AlignmentDirectional.centerStart,
+      child: SingleChildScrollView(
+        scrollDirection: Axis.horizontal,
+        child: Row(
+          children: [
+            for (var i = 0; i < widget.steps.length; i++)
+              Padding(
+                key: _chipKeys[i],
+                padding: const EdgeInsetsDirectional.only(end: 6),
+                child: _chip(context, i),
+              ),
+            IconButton(
+              tooltip: '읽기 단계 추가',
+              icon: const Icon(Icons.add, size: 19),
+              onPressed: widget.onAdd,
             ),
-          ),
+            if (widget.onReorder != null)
+              IconButton(
+                tooltip: '재생 순서 변경',
+                onPressed: widget.onReorder,
+                icon: const Icon(Icons.swap_horiz),
+              ),
+          ],
         ),
-        if (widget.onReorder != null)
-          IconButton(
-            tooltip: '재생 순서 변경',
-            onPressed: widget.onReorder,
-            icon: const Icon(Icons.swap_horiz),
-          ),
-      ],
+      ),
     );
   }
 
