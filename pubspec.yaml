@@ -63,6 +63,7 @@ dependencies:
   google_sign_in: ^6.2.2
   flutter_tts: any
   audio_service: any
+  audio_session: ^0.1.25
   just_audio: ^0.9.46
   firebase_auth: any
   shared_preferences: ^2.5.3
@@ -88,6 +89,10 @@ dev_dependencies:
 
 # The following section is specific to Flutter packages.
 flutter:
+  # This app uses its existing CocoaPods integration for iOS plugins.
+  # Keeping Swift Package Manager disabled avoids loading Flutter plugins twice.
+  config:
+    enable-swift-package-manager: false
 
   # The following line ensures that the Material Icons font is
   # included with your application, so that you can use the icons in

@@ -243,6 +243,17 @@ class PhotoFlashcardRepository {
     );
   }
 
+  Future<void> clearCardAudioPaths(String termId) async {
+    final now = DateTime.now().toUtc().toIso8601String();
+    await (db.update(db.terms)..where((tbl) => tbl.id.equals(termId))).write(
+      TermsCompanion(
+        audioFrontPath: const Value(null),
+        audioBackPath: const Value(null),
+        updatedAt: Value(now),
+      ),
+    );
+  }
+
   Future<void> removeCardsFromDeck({
     required String deckId,
     required Iterable<String> itemIds,

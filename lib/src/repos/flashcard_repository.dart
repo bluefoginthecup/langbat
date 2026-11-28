@@ -178,6 +178,21 @@ class FlashcardRepository {
     );
   }
 
+  Future<void> updateCardAudioPath({
+    required String termId,
+    required bool front,
+    required String relativePath,
+  }) async {
+    final now = DateTime.now().toUtc().toIso8601String();
+    await (db.update(db.terms)..where((tbl) => tbl.id.equals(termId))).write(
+      TermsCompanion(
+        audioFrontPath: front ? Value(relativePath) : const Value.absent(),
+        audioBackPath: front ? const Value.absent() : Value(relativePath),
+        updatedAt: Value(now),
+      ),
+    );
+  }
+
   Future<void> removeCardsFromSet({
     required String setId,
     required Iterable<String> itemIds,
@@ -298,6 +313,14 @@ class FlashcardRepository {
         meaning: term.backText,
         order: item.sortOrder,
         imageUrl: imageUrl,
+        audioFrontPath: term.audioFrontPath,
+        audioFrontAbsolutePath: term.audioFrontPath == null
+            ? null
+            : (await paths.resolveAppFile(term.audioFrontPath!)).path,
+        audioBackPath: term.audioBackPath,
+        audioBackAbsolutePath: term.audioBackPath == null
+            ? null
+            : (await paths.resolveAppFile(term.audioBackPath!)).path,
       ));
     }
     return cards;

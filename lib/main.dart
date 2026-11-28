@@ -27,9 +27,8 @@ Future<void> main() async {
     debugPrint("Firebase initialization error: $e");
   }
 
-  if (!kIsWeb && defaultTargetPlatform != TargetPlatform.macOS) {
-    // macOS에서는 백그라운드 오디오 세션 없이 Flutter TTS만 사용한다.
-    await AudioService.init(
+  if (!kIsWeb) {
+    ttsBackgroundHandler = await AudioService.init<TTSBackgroundHandler>(
       builder: () => TTSBackgroundHandler(),
       config: AudioServiceConfig(
         androidNotificationChannelId: 'langbat.tts',
@@ -37,6 +36,7 @@ Future<void> main() async {
         androidNotificationOngoing: true,
       ),
     );
+    await ttsBackgroundHandler!.configureSpeechSession();
   }
 
   final authService = AuthService();

@@ -1,17 +1,30 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter_tts/flutter_tts.dart';
+import 'package:intl/intl.dart' show DateFormat, NumberFormat;
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:langarden_common/widgets/tts_controls.dart';
-import 'package:audio_service/audio_service.dart';
+import 'package:langbat/features/photo_flashcards/data/eleven_labs_tts_service.dart';
+import 'package:langbat/services/audio_handler.dart';
 import 'package:langbat/services/point_service.dart';
 import 'package:cached_network_image/cached_network_image.dart';
+import 'package:langbat/src/repos/flashcard_repository.dart';
+
+import 'flashcard_reading.dart';
+import 'flashcard_reading_settings_screen.dart';
 
 class FlashcardStudyScreen extends StatefulWidget {
   final List<Map<String, dynamic>> flashcards;
 
-  const FlashcardStudyScreen({super.key, required this.flashcards});
+  const FlashcardStudyScreen({
+    super.key,
+    required this.flashcards,
+    this.elevenLabs = const ElevenLabsTtsService(),
+  });
+
+  final ElevenLabsTtsService elevenLabs;
 
   @override
   _FlashcardStudyScreenState createState() => _FlashcardStudyScreenState();
@@ -29,8 +42,12 @@ class _FlashcardStudyScreenState extends State<FlashcardStudyScreen> {
   int _timerMinutes = 0;
   bool _isPlaying = false;
   bool _isPaused = false;
+  int _playbackGeneration = 0;
+  bool _resumeAfterSlider = false;
   final FlutterTts _flutterTts = FlutterTts();
-  bool get _ttsEnabled => !Platform.isMacOS;
+  ElevenLabsTtsService get _elevenLabs => widget.elevenLabs;
+  final FlashcardRepository _flashcardRepository = FlashcardRepository();
+  bool get _ttsEnabled => true;
   String _frontLanguage = "es-ES";
   String _backLanguage = "ko-KR";
   List<Map<String, String>> _availableVoices = [];
@@ -38,6 +55,24 @@ class _FlashcardStudyScreenState extends State<FlashcardStudyScreen> {
   Map<String, String>? _backVoice;
   double _fontSize = 28.0;
   double _ttsSpeed = 0.5;
+  double _cardIntervalSeconds = 0.5;
+  bool _useElevenLabs = false;
+  String _elevenLabsApiKey = '';
+  String _elevenLabsFrontVoiceId = '';
+  String _elevenLabsBackVoiceId = '';
+  String _elevenLabsModelId = 'eleven_flash_v2_5';
+  int _elevenLabsStartOffsetMs = 0;
+  String? _lastElevenLabsError;
+  bool _loadingElevenLabsUsage = false;
+  ElevenLabsSubscriptionUsage? _elevenLabsUsage;
+  FlashcardReadingSettings _advancedReading = const FlashcardReadingSettings();
+  static const _advancedReadingKey = 'flashcardAdvancedReading';
+
+  bool get _elevenLabsConfigured =>
+      (_advancedReading.cacheOnly || _elevenLabsApiKey.trim().isNotEmpty) &&
+      (_elevenLabsFrontVoiceId.trim().isNotEmpty ||
+          (_advancedReading.cloudMeaning &&
+              _elevenLabsBackVoiceId.trim().isNotEmpty));
 
   Timer? _countdownTimer;
   Duration? _remainingTime;
@@ -54,15 +89,20 @@ class _FlashcardStudyScreenState extends State<FlashcardStudyScreen> {
     _flutterTts.setVolume(1.0);
     _flutterTts.setPitch(1.0);
     _flutterTts.awaitSpeakCompletion(true);
-    _flutterTts.setIosAudioCategory(
-      IosTextToSpeechAudioCategory.playback,
-      [IosTextToSpeechAudioCategoryOptions.mixWithOthers],
-    );
+    if (Platform.isIOS) {
+      _flutterTts.setIosAudioCategory(
+        IosTextToSpeechAudioCategory.playback,
+        [IosTextToSpeechAudioCategoryOptions.mixWithOthers],
+      );
+    }
     _initializeTTSSettings();
   }
 
   Future<void> _initializeTTSSettings() async {
     await loadTTSSettingsLocally();
+    if (_elevenLabsApiKey.trim().isNotEmpty) {
+      _loadElevenLabsUsage(showError: false);
+    }
     await _loadAvailableVoices();
   }
 
@@ -99,22 +139,25 @@ class _FlashcardStudyScreenState extends State<FlashcardStudyScreen> {
   }
 
   Future<void> _stopPlaybackForExit() async {
+    _playbackGeneration += 1;
     _isPlaying = false;
     _isPaused = false;
     _stopCountdown();
     if (_ttsEnabled) {
       await _flutterTts.stop();
-      await AudioService.pause();
+      await ttsBackgroundHandler?.stop();
     }
   }
 
   @override
   void dispose() {
+    _playbackGeneration += 1;
     _isPlaying = false;
     _isPaused = false;
     _stopCountdown();
     if (_ttsEnabled) {
       _flutterTts.stop();
+      ttsBackgroundHandler?.stop();
     }
     super.dispose();
   }
@@ -145,6 +188,11 @@ class _FlashcardStudyScreenState extends State<FlashcardStudyScreen> {
           toolbarHeight: 48,
           title: const Text("플래시카드 학습"),
           actions: [
+            IconButton(
+              tooltip: '고급 읽기 설정',
+              icon: const Icon(Icons.tune),
+              onPressed: _openAdvancedReading,
+            ),
             IconButton(
               tooltip: "첫 카드",
               icon: const Icon(Icons.first_page),
@@ -210,12 +258,20 @@ class _FlashcardStudyScreenState extends State<FlashcardStudyScreen> {
             onToggleTTS: _toggleTTS,
             onChangeReadingMode: _changeReadingMode,
             onChangeSpeed: _changeSpeed,
+            onChangeCardInterval: _changeCardInterval,
             currentTtsSpeed: _ttsSpeed,
+            currentCardIntervalSeconds: _cardIntervalSeconds,
+            useElevenLabs: _useElevenLabs,
+            elevenLabsConfigured: _elevenLabsConfigured,
+            onToggleElevenLabs: _changeElevenLabs,
+            elevenLabsUsageText: _elevenLabsUsageText,
+            onRefreshElevenLabsUsage: _loadElevenLabsUsage,
             currentFontSize: _fontSize,
             onChangeRepeat: _changeRepeat,
             onToggleShuffle: _toggleShuffle,
             onChangeTimer: _setTimer,
             onCardSliderChanged: _onCardSliderChanged,
+            onCardSliderChangeEnd: _onCardSliderChangeEnd,
             onChangeFrontLanguage: _changeFrontLanguage,
             onChangeBackLanguage: _changeBackLanguage,
             onFontSizeChanged: _changeFontSize,
@@ -239,7 +295,7 @@ class _FlashcardStudyScreenState extends State<FlashcardStudyScreen> {
 
   // === 아래 로직은 그대로 ===
 
-  void _startTTS() async {
+  void _startTTS({bool preserveRemainingTime = false}) async {
     if (_cards.isEmpty) return;
     if (!_ttsEnabled) {
       ScaffoldMessenger.of(context).showSnackBar(
@@ -248,17 +304,21 @@ class _FlashcardStudyScreenState extends State<FlashcardStudyScreen> {
       return;
     }
 
+    final generation = ++_playbackGeneration;
     setState(() {
       _isPlaying = true;
       _isPaused = false;
-      _remainingTime =
-          _timerMinutes > 0 ? Duration(minutes: _timerMinutes) : null;
+      if (!preserveRemainingTime) {
+        _remainingTime =
+            _timerMinutes > 0 ? Duration(minutes: _timerMinutes) : null;
+      }
     });
 
     if (_remainingTime != null) _startCountdown();
+    await ttsBackgroundHandler?.beginContinuousSession();
 
     int index = _currentIndex;
-    while (_isPlaying) {
+    while (_isPlaying && generation == _playbackGeneration) {
       if (_isPaused) {
         await Future.delayed(const Duration(milliseconds: 200));
         continue;
@@ -266,11 +326,14 @@ class _FlashcardStudyScreenState extends State<FlashcardStudyScreen> {
 
       if (_remainingTime != null && _remainingTime!.inSeconds <= 0) break;
 
-      await _playCard(index);
+      await _playCard(index, generation);
+      if (generation != _playbackGeneration) return;
       index = (index + 1) % _cards.length;
     }
 
+    if (generation != _playbackGeneration) return;
     await _flutterTts.stop();
+    await ttsBackgroundHandler?.stop();
     _stopCountdown();
 
     if (!mounted) return;
@@ -283,12 +346,14 @@ class _FlashcardStudyScreenState extends State<FlashcardStudyScreen> {
 
   void _pauseTTS() {
     if (!_isPlaying) return;
+    _playbackGeneration += 1;
     setState(() {
       _isPaused = true;
       _isPlaying = false;
     });
     if (_ttsEnabled) {
       _flutterTts.stop();
+      ttsBackgroundHandler?.stop();
     }
   }
 
@@ -305,6 +370,8 @@ class _FlashcardStudyScreenState extends State<FlashcardStudyScreen> {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString('readingMode', _readingMode);
     await prefs.setDouble('ttsSpeed', _ttsSpeed);
+    await prefs.setDouble('cardIntervalSeconds', _cardIntervalSeconds);
+    await prefs.setBool('photoTtsUseElevenLabs', _useElevenLabs);
     await prefs.setInt('repeatCount', _repeatCount);
     await prefs.setBool('shuffleEnabled', _shuffleEnabled);
     await prefs.setInt('timerMinutes', _timerMinutes);
@@ -319,6 +386,17 @@ class _FlashcardStudyScreenState extends State<FlashcardStudyScreen> {
 
   Future<void> loadTTSSettingsLocally() async {
     final prefs = await SharedPreferences.getInstance();
+    if (!mounted) return;
+    final advanced = prefs.getString(_advancedReadingKey);
+    if (advanced != null) {
+      try {
+        _advancedReading = FlashcardReadingSettings.fromJson(
+          jsonDecode(advanced) as Map<String, dynamic>,
+        );
+      } catch (error) {
+        debugPrint('Failed to read advanced flashcard settings: $error');
+      }
+    }
 
     setState(() {
       _readingMode = prefs.getString('readingMode') ?? _readingMode;
@@ -329,11 +407,69 @@ class _FlashcardStudyScreenState extends State<FlashcardStudyScreen> {
       _backLanguage = prefs.getString('backLanguage') ?? _backLanguage;
       _fontSize = prefs.getDouble('fontSize') ?? _fontSize;
       _ttsSpeed = prefs.getDouble('ttsSpeed') ?? _ttsSpeed;
+      _cardIntervalSeconds =
+          (prefs.getDouble('cardIntervalSeconds') ?? _cardIntervalSeconds)
+              .clamp(0.5, 10.0)
+              .toDouble();
+      _useElevenLabs = prefs.getBool('photoTtsUseElevenLabs') ?? _useElevenLabs;
+      _elevenLabsApiKey =
+          prefs.getString('photoTtsElevenLabsApiKey') ?? _elevenLabsApiKey;
+      _elevenLabsFrontVoiceId =
+          prefs.getString('photoTtsElevenLabsFrontVoiceId') ??
+              _elevenLabsFrontVoiceId;
+      _elevenLabsBackVoiceId =
+          prefs.getString('photoTtsElevenLabsBackVoiceId') ??
+              _elevenLabsBackVoiceId;
+      _elevenLabsModelId =
+          prefs.getString('photoTtsElevenLabsModelId') ?? _elevenLabsModelId;
+      _elevenLabsStartOffsetMs =
+          prefs.getInt('photoTtsElevenLabsStartOffsetMs') ??
+              _elevenLabsStartOffsetMs;
     });
 
     if (_ttsEnabled) {
       _flutterTts.setSpeechRate(_ttsSpeed);
     }
+  }
+
+  Future<void> _openAdvancedReading() async {
+    if (_isPlaying) _pauseTTS();
+    final sentence = (_cards[_currentIndex]['text'] as String? ?? '').trim();
+    var settings = _advancedReading;
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute<void>(
+        builder: (context) => FlashcardReadingSettingsScreen(
+          settings: _advancedReading,
+          sentence: sentence,
+          hasCloudMeaningVoice: _elevenLabsBackVoiceId.trim().isNotEmpty,
+          onClose: (updated) => settings = updated,
+          onPrepareSegments: _useElevenLabs &&
+                  _elevenLabsApiKey.trim().isNotEmpty &&
+                  _elevenLabsFrontVoiceId.trim().isNotEmpty
+              ? () async {
+                  final audio = await _elevenLabs.sentenceAudio(
+                    apiKey: _elevenLabsApiKey,
+                    voiceId: _elevenLabsFrontVoiceId,
+                    modelId: _elevenLabsModelId,
+                    text: sentence,
+                    languageCode: _frontLanguage.split('-').first,
+                    cacheOnly: false,
+                    legacySpeeds: {
+                      _legacyCloudSpeed(_ttsSpeed),
+                      ..._legacyCloudSpeeds,
+                    },
+                    prepareSegments: true,
+                  );
+                  return audio?.alignment != null;
+                }
+              : null,
+        ),
+      ),
+    );
+    if (!mounted) return;
+    setState(() => _advancedReading = settings);
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_advancedReadingKey, jsonEncode(settings.toJson()));
   }
 
   Future<void> _loadAvailableVoices() async {
@@ -448,6 +584,44 @@ class _FlashcardStudyScreenState extends State<FlashcardStudyScreen> {
     saveTTSSettingsLocally();
   }
 
+  void _changeCardInterval(double seconds) {
+    setState(
+      () => _cardIntervalSeconds = seconds.clamp(0.5, 10.0).toDouble(),
+    );
+    saveTTSSettingsLocally();
+  }
+
+  void _changeElevenLabs(bool enabled) {
+    setState(() => _useElevenLabs = enabled && _elevenLabsConfigured);
+    saveTTSSettingsLocally();
+  }
+
+  Future<void> _loadElevenLabsUsage({bool showError = true}) async {
+    if (_loadingElevenLabsUsage || _elevenLabsApiKey.trim().isEmpty) return;
+    if (mounted) setState(() => _loadingElevenLabsUsage = true);
+    try {
+      final usage = await _elevenLabs.fetchSubscriptionUsage(_elevenLabsApiKey);
+      if (!mounted) return;
+      setState(() => _elevenLabsUsage = usage);
+    } catch (error) {
+      if (showError) _reportElevenLabsError(error);
+    } finally {
+      if (mounted) setState(() => _loadingElevenLabsUsage = false);
+    }
+  }
+
+  String get _elevenLabsUsageText {
+    final usage = _elevenLabsUsage;
+    if (usage == null) return '할당량 정보를 불러오지 않았습니다.';
+    final number = NumberFormat.decimalPattern();
+    final reset = usage.resetsAt == null
+        ? ''
+        : ' · 초기화 ${DateFormat('MM/dd HH:mm').format(usage.resetsAt!)}';
+    final tier = usage.tier.isEmpty ? '' : '${usage.tier} · ';
+    return '$tier남음 ${number.format(usage.remaining)} / '
+        '${number.format(usage.limit)}$reset';
+  }
+
   void _changeRepeat(int count) {
     setState(() => _repeatCount = count);
     saveTTSSettingsLocally();
@@ -468,10 +642,12 @@ class _FlashcardStudyScreenState extends State<FlashcardStudyScreen> {
     setState(() {
       _timerMinutes = minutes;
       if (_isPlaying || _isPaused) {
+        _playbackGeneration += 1;
         _isPlaying = false;
         _isPaused = false;
         if (_ttsEnabled) {
           _flutterTts.stop();
+          ttsBackgroundHandler?.stop();
         }
         _stopCountdown();
         _remainingTime = null;
@@ -519,41 +695,62 @@ class _FlashcardStudyScreenState extends State<FlashcardStudyScreen> {
   }
 
   void _onCardSliderChanged(int index) {
-    setState(() => _currentIndex = index);
-  }
-
-  void _goToFirstCard() {
+    if (_isPlaying) {
+      _resumeAfterSlider = true;
+      _playbackGeneration += 1;
+      _isPlaying = false;
+      _flutterTts.stop();
+      ttsBackgroundHandler?.interrupt();
+    }
     setState(() {
-      _currentIndex = 0;
+      _currentIndex = index;
       _showMeaning = false;
     });
   }
 
-  void _goToLastCard() {
+  void _onCardSliderChangeEnd(int index) async {
+    _onCardSliderChanged(index);
+    await _flutterTts.stop();
+    await ttsBackgroundHandler?.interrupt();
+    if (!mounted || !_resumeAfterSlider) return;
+    _resumeAfterSlider = false;
+    _startTTS(preserveRemainingTime: true);
+  }
+
+  Future<void> _jumpToCard(int index) async {
+    final target = index.clamp(0, _cards.length - 1);
+    final restartPlayback = _isPlaying;
+    _resumeAfterSlider = false;
+    _playbackGeneration += 1;
+    _isPlaying = false;
+    await _flutterTts.stop();
+    await ttsBackgroundHandler?.interrupt();
+    if (!mounted) return;
     setState(() {
-      _currentIndex = _cards.length - 1;
+      _currentIndex = target;
       _showMeaning = false;
     });
+    if (restartPlayback) {
+      _startTTS(preserveRemainingTime: true);
+    }
   }
+
+  void _goToFirstCard() => _jumpToCard(0);
+
+  void _goToLastCard() => _jumpToCard(_cards.length - 1);
 
   void _goToPreviousCard() {
-    setState(() {
-      if (_currentIndex > 0) {
-        _currentIndex--;
-      } else if (_repeatEnabled) {
-        _currentIndex = _cards.length - 1;
-      }
-    });
+    final target = _currentIndex > 0
+        ? _currentIndex - 1
+        : (_repeatEnabled ? _cards.length - 1 : _currentIndex);
+    _jumpToCard(target);
   }
 
   void _goToNextCard() {
-    setState(() {
-      if (_currentIndex < _cards.length - 1) {
-        _currentIndex++;
-      } else if (_repeatEnabled) {
-        _currentIndex = 0;
-      }
-    });
+    final target = _currentIndex < _cards.length - 1
+        ? _currentIndex + 1
+        : (_repeatEnabled ? 0 : _currentIndex);
+    _jumpToCard(target);
   }
 
   void _toggleTTS() {
@@ -564,13 +761,10 @@ class _FlashcardStudyScreenState extends State<FlashcardStudyScreen> {
       return;
     }
     if (_isPlaying) {
-      AudioService.pause();
       _pauseTTS();
     } else if (_isPaused) {
-      AudioService.play();
       _resumeTTS();
     } else {
-      AudioService.play();
       _startTTS();
     }
   }
@@ -602,58 +796,171 @@ class _FlashcardStudyScreenState extends State<FlashcardStudyScreen> {
     _countdownTimer = null;
   }
 
-  Future<void> _playCard(int index) async {
+  static double _legacyCloudSpeed(double rate) {
+    final normalized = ((rate - 0.3) / 0.7).clamp(0.0, 1.0);
+    return 0.7 + (normalized * 0.3);
+  }
+
+  static final _legacyCloudSpeeds = _findLegacyCloudSpeeds();
+
+  static Set<double> _findLegacyCloudSpeeds() {
+    // Match the exact doubles produced by the old +/- 0.1 speed controls.
+    final rates = [0.5];
+    final seen = {0.5};
+    for (var i = 0; i < rates.length; i++) {
+      for (final delta in [-0.1, 0.1]) {
+        final next = (rates[i] + delta).clamp(0.3, 1.0).toDouble();
+        if (seen.add(next)) rates.add(next);
+      }
+    }
+    return rates.map(_legacyCloudSpeed).toSet();
+  }
+
+  bool _isCurrentPlayback(int generation) =>
+      mounted && generation == _playbackGeneration && _isPlaying && !_isPaused;
+
+  Future<GeneratedTtsAudio?> _loadCardAudio({
+    required int index,
+    required int generation,
+    required bool front,
+    required String text,
+    bool prepareSegments = false,
+  }) async {
+    final voiceId = front ? _elevenLabsFrontVoiceId : _elevenLabsBackVoiceId;
+    if (!_isCurrentPlayback(generation) ||
+        !_useElevenLabs ||
+        ttsBackgroundHandler == null ||
+        voiceId.trim().isEmpty ||
+        (!_advancedReading.cacheOnly && _elevenLabsApiKey.trim().isEmpty) ||
+        (!front && !_advancedReading.cloudMeaning)) {
+      return null;
+    }
+    final language = front ? _frontLanguage : _backLanguage;
+    final card = _cards[index];
+    try {
+      final generated = await _elevenLabs.sentenceAudio(
+        apiKey: _elevenLabsApiKey,
+        voiceId: voiceId,
+        modelId: _elevenLabsModelId,
+        text: text,
+        languageCode: language.split('-').first,
+        cacheOnly: _advancedReading.cacheOnly,
+        prepareSegments: prepareSegments,
+        legacySpeeds: {_legacyCloudSpeed(_ttsSpeed), ..._legacyCloudSpeeds},
+      );
+      if (generated == null || !_isCurrentPlayback(generation)) return null;
+      final termId = card['termId']?.toString() ?? 'shared';
+      final pathKey = front ? 'audioFrontPath' : 'audioBackPath';
+      final absolutePathKey =
+          front ? 'audioFrontAbsolutePath' : 'audioBackAbsolutePath';
+      if (termId != 'shared' && card[pathKey] != generated.relativePath) {
+        try {
+          await _flashcardRepository.updateCardAudioPath(
+            termId: termId,
+            front: front,
+            relativePath: generated.relativePath,
+          );
+        } catch (error) {
+          debugPrint('Failed to save flashcard audio path: $error');
+        }
+      }
+      card[pathKey] = generated.relativePath;
+      card[absolutePathKey] = generated.absolutePath;
+      return generated;
+    } catch (error) {
+      if (_isCurrentPlayback(generation)) _reportElevenLabsError(error);
+      return null;
+    }
+  }
+
+  Future<void> _speakPiece({
+    required ReadingPiece piece,
+    required int sentenceLength,
+    required int generation,
+    required bool front,
+    required double speed,
+    required bool advanced,
+    required GeneratedTtsAudio? audio,
+  }) async {
+    if (!_isCurrentPlayback(generation)) return;
+    final whole = piece.start == 0 && piece.end == sentenceLength;
+    final range =
+        whole ? null : audio?.alignment?.segmentRange(piece.start, piece.end);
+    final handler = ttsBackgroundHandler;
+    if (handler != null && audio != null && (whole || range != null)) {
+      try {
+        final completed = await handler.playLocalFile(
+          path: audio.absolutePath,
+          title: piece.text,
+          range: range,
+          startOffset: Duration(milliseconds: _elevenLabsStartOffsetMs),
+          speed: speed / audio.synthesisSpeed,
+        );
+        if (completed) _lastElevenLabsError = null;
+        return;
+      } catch (error) {
+        if (!_isCurrentPlayback(generation)) return;
+        await handler.interrupt();
+        _reportElevenLabsError(error);
+      }
+    }
+
+    if (!_isCurrentPlayback(generation)) return;
+    await handler?.configureSpeechSession();
+    if (!_isCurrentPlayback(generation)) return;
+    await _applyTtsVoice(
+      language: front ? _frontLanguage : _backLanguage,
+      voice: front ? _frontVoice : _backVoice,
+    );
+    if (!_isCurrentPlayback(generation)) return;
+    await _flutterTts.setSpeechRate(advanced ? speed * 0.5 : _ttsSpeed);
+    if (_isCurrentPlayback(generation)) await _flutterTts.speak(piece.text);
+  }
+
+  void _reportElevenLabsError(Object error) {
+    var message = 'ElevenLabs 재생 실패: 기본 음성으로 재생합니다.';
+    if (error is ElevenLabsTtsException) {
+      if (error.statusCode == 401) {
+        message = 'ElevenLabs API Key를 확인하세요. 기본 음성으로 재생합니다.';
+      } else if (error.statusCode == 429) {
+        message = 'ElevenLabs 무료 사용량이 부족해 기본 음성으로 재생합니다.';
+      }
+    }
+    if (_lastElevenLabsError == message) return;
+    _lastElevenLabsError = message;
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(message)),
+      );
+    }
+  }
+
+  Future<bool> _waitForTransition(int generation, double seconds) async {
+    if (!_isCurrentPlayback(generation)) return false;
+    if (seconds == 0) return true;
+    final total = Duration(milliseconds: (seconds * 1000).round());
+    final handler = ttsBackgroundHandler;
+    final completed = handler == null
+        ? await Future<bool>.delayed(total, () => true)
+        : await handler.playSilentInterval(total);
+
+    return completed && _isCurrentPlayback(generation);
+  }
+
+  Future<void> _playCard(int index, int generation) async {
     if (!mounted) return;
+    if (generation != _playbackGeneration) return;
     if (index < 0 || index >= _cards.length) return;
     if (mounted) setState(() => _currentIndex = index);
 
-    for (int i = 0; i < _repeatCount; i++) {
-      if (!_isPlaying || _isPaused) break;
-
-      try {
-        final frontText = _cards[index]["text"] ?? "";
-        final backText = _cards[index]["meaning"] ?? "";
-
-        if (_readingMode == "앞뒤") {
-          await _applyTtsVoice(language: _frontLanguage, voice: _frontVoice);
-          if (!mounted) return;
-          setState(() => _showMeaning = false);
-          await _flutterTts.speak(frontText);
-          await Future.delayed(const Duration(milliseconds: 500));
-
-          await _applyTtsVoice(language: _backLanguage, voice: _backVoice);
-          if (!mounted) return;
-          setState(() => _showMeaning = true);
-          await _flutterTts.speak(backText);
-        } else if (_readingMode == "뒤앞") {
-          await _applyTtsVoice(language: _backLanguage, voice: _backVoice);
-          if (!mounted) return;
-          setState(() => _showMeaning = true);
-          await _flutterTts.speak(backText);
-          await Future.delayed(const Duration(milliseconds: 500));
-
-          await _applyTtsVoice(language: _frontLanguage, voice: _frontVoice);
-          if (!mounted) return;
-          setState(() => _showMeaning = false);
-          await _flutterTts.speak(frontText);
-        } else if (_readingMode == "앞면만") {
-          await _applyTtsVoice(language: _frontLanguage, voice: _frontVoice);
-          if (!mounted) return;
-          setState(() => _showMeaning = false);
-          await _flutterTts.speak(frontText);
-        } else if (_readingMode == "뒷면만") {
-          await _applyTtsVoice(language: _backLanguage, voice: _backVoice);
-          if (!mounted) return;
-          setState(() => _showMeaning = true);
-          await _flutterTts.speak(backText);
-        }
-      } catch (e) {
-        debugPrint("Error in _playCard: $e");
-      }
-
-      await Future.delayed(const Duration(milliseconds: 500));
+    try {
+      await _readCard(index, generation);
+    } catch (error) {
+      debugPrint('Flashcard playback failed: $error');
+      await Future<void>.delayed(const Duration(milliseconds: 500));
     }
-    if (!mounted || !_isPlaying) return;
+    if (!_isCurrentPlayback(generation)) return;
+
     _playCount++;
 
     if (_currentIndex == _cards.length - 1) {
@@ -674,6 +981,102 @@ class _FlashcardStudyScreenState extends State<FlashcardStudyScreen> {
         );
       }
       return;
+    }
+  }
+
+  List<FlashcardReadingStep> _basicReadingSteps() {
+    const front = FlashcardReadingStep();
+    const back = FlashcardReadingStep(kind: FlashcardReadingKind.meaning);
+    return switch (_readingMode) {
+      '뒤앞' => [back, front],
+      '앞면만' => [front],
+      '뒷면만' => [back],
+      _ => [front, back],
+    };
+  }
+
+  Future<void> _readCard(int index, int generation) async {
+    final advanced = _advancedReading;
+    final frontText = (_cards[index]['text'] as String? ?? '').trim();
+    final backText = (_cards[index]['meaning'] as String? ?? '').trim();
+    final steps = advanced.enabled ? advanced.steps : _basicReadingSteps();
+    final audioBySide = <bool, GeneratedTtsAudio?>{};
+    var attemptedSegmentPreparation = false;
+    final activeSteps = steps
+        .where((step) => step.kind == FlashcardReadingKind.meaning
+            ? backText.isNotEmpty
+            : frontText.isNotEmpty)
+        .toList();
+    if (activeSteps.isEmpty) {
+      await _waitForTransition(generation, 0.5);
+      return;
+    }
+    final cycles = advanced.enabled ? 1 : _repeatCount;
+    for (var cycle = 0; cycle < cycles; cycle++) {
+      for (var i = 0; i < activeSteps.length; i++) {
+        if (!_isCurrentPlayback(generation)) return;
+        final step = activeSteps[i];
+        final front = step.kind != FlashcardReadingKind.meaning;
+        final text = front ? frontText : backText;
+        final pieces = step.pieces(text, manualSplit: advanced.splits[text]);
+        setState(() => _showMeaning = !front);
+        GeneratedTtsAudio? audio;
+        if (!step.deviceVoice) {
+          audio = audioBySide[front];
+          final prepareSegments = front &&
+              pieces.length > 1 &&
+              advanced.autoPrepareSegments &&
+              !advanced.cacheOnly &&
+              !attemptedSegmentPreparation;
+          if (!audioBySide.containsKey(front) ||
+              (prepareSegments && audio != null && audio.alignment == null)) {
+            attemptedSegmentPreparation |= prepareSegments;
+            audio = await _loadCardAudio(
+                  index: index,
+                  generation: generation,
+                  front: front,
+                  text: text,
+                  prepareSegments: prepareSegments,
+                ) ??
+                audio;
+            audioBySide[front] = audio;
+          }
+        }
+        final speed =
+            advanced.enabled ? step.speed : _legacyCloudSpeed(_ttsSpeed);
+        for (var repeat = 0; repeat < step.repeat; repeat++) {
+          for (var j = 0; j < pieces.length; j++) {
+            if (!_isCurrentPlayback(generation)) return;
+            try {
+              await _speakPiece(
+                piece: pieces[j],
+                sentenceLength: text.length,
+                generation: generation,
+                front: front,
+                speed: speed,
+                advanced: advanced.enabled,
+                audio: audio,
+              );
+            } catch (error) {
+              debugPrint('Flashcard playback failed: $error');
+            }
+            if (j + 1 < pieces.length &&
+                !await _waitForTransition(generation, step.effectivePieceGap)) {
+              return;
+            }
+          }
+          if (repeat + 1 < step.repeat &&
+              !await _waitForTransition(generation, step.repeatGap)) {
+            return;
+          }
+        }
+        final gap = !advanced.enabled
+            ? _cardIntervalSeconds
+            : i + 1 < activeSteps.length
+                ? step.afterGap
+                : advanced.cardGap;
+        if (!await _waitForTransition(generation, gap)) return;
+      }
     }
   }
 

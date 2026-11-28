@@ -72,6 +72,10 @@ class LocalFlashcard {
   final String meaning;
   final int order;
   final String imageUrl;
+  final String? audioFrontPath;
+  final String? audioFrontAbsolutePath;
+  final String? audioBackPath;
+  final String? audioBackAbsolutePath;
 
   const LocalFlashcard({
     required this.id,
@@ -80,6 +84,10 @@ class LocalFlashcard {
     required this.meaning,
     required this.order,
     this.imageUrl = '',
+    this.audioFrontPath,
+    this.audioFrontAbsolutePath,
+    this.audioBackPath,
+    this.audioBackAbsolutePath,
   });
 
   Map<String, dynamic> toStudyMap() {
@@ -90,6 +98,10 @@ class LocalFlashcard {
       'meaning': meaning,
       'order': order,
       'imageUrl': imageUrl,
+      'audioFrontPath': audioFrontPath,
+      'audioFrontAbsolutePath': audioFrontAbsolutePath,
+      'audioBackPath': audioBackPath,
+      'audioBackAbsolutePath': audioBackAbsolutePath,
     };
   }
 }
