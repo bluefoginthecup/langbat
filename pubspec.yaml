@@ -101,6 +101,7 @@ flutter:
   assets:
     - assets/characters/
     - assets/plants/
+    - assets/garden/
     
   # To add assets to your application, add an assets section, like this:
   # assets:

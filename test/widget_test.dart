@@ -1,35 +1,41 @@
-// This is a basic Flutter widget test.
-//
-// To perform an interaction with a widget in your test, use the WidgetTester
-// utility in the flutter_test package. For example, you can send tap and scroll
-// gestures. You can also use WidgetTester to find child widgets in the widget
-// tree, read text, and verify that the values of widget properties are correct.
-
+import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
-
+import 'package:langarden_common/providers/theme_provider.dart';
 import 'package:langbat/main.dart';
-import 'package:audio_service/audio_service.dart';
+import 'package:langbat/src/services/auth_service.dart';
+import 'package:langbat/theme/langbat_theme.dart';
 
-/// 테스트용 빈 AudioHandler
-class FakeAudioHandler extends BaseAudioHandler {}
+class _SignedOutAuth implements AuthService {
+  @override
+  User? get currentUser => null;
+
+  @override
+  Stream<User?> get userStream => Stream.value(null);
+
+  @override
+  bool get supportsGoogleSignIn => false;
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
 
 void main() {
-  testWidgets('Counter increments smoke test', (WidgetTester tester) async {
-    // Build our app and trigger a frame.
-    await tester.pumpWidget(LangbatApp(autoLogin: true,audioHandler: FakeAudioHandler(), // ← 여기 추가
-    ));
+  testWidgets('shows the login screen in the Langbat light theme',
+      (tester) async {
+    await tester.pumpWidget(
+      ProviderScope(child: LangbatApp(authService: _SignedOutAuth())),
+    );
+    await tester.pumpAndSettle();
 
-    // Verify that our counter starts at 0.
-    expect(find.text('0'), findsOneWidget);
-    expect(find.text('1'), findsNothing);
-
-    // Tap the '+' icon and trigger a frame.
-    await tester.tap(find.byIcon(Icons.add));
-    await tester.pump();
-
-    // Verify that our counter has incremented.
-    expect(find.text('0'), findsNothing);
-    expect(find.text('1'), findsOneWidget);
+    final app = tester.widget<MaterialApp>(find.byType(MaterialApp));
+    expect(app.theme, langbatLightTheme);
+    expect(
+      app.themeMode,
+      ProviderScope.containerOf(tester.element(find.byType(LangbatApp)))
+          .read(themeModeProvider),
+    );
+    expect(find.text('계정으로 계속하기'), findsOneWidget);
   });
 }

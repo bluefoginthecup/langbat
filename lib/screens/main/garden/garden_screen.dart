@@ -1,233 +1,473 @@
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
-import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:langarden_common/providers/garden_provider.dart';
-import 'package:langarden_common/providers/garden_firestore_service.dart'; // ✅ Firestore 서비스 import
-import 'package:langbat/screens/main/garden/shop_screen.dart';
 import 'package:langarden_common/data/plant_catalog.dart';
 
-class GardenScreen extends ConsumerStatefulWidget {
-  const GardenScreen({super.key});
+import 'garden_layout.dart';
+import 'garden_store.dart';
 
+class GardenScreen extends StatefulWidget {
+  const GardenScreen({super.key, this.store});
+
+  final GardenStore? store;
 
   @override
-  ConsumerState<GardenScreen> createState() => _GardenScreenState();
+  State<GardenScreen> createState() => _GardenScreenState();
 }
 
-class _GardenScreenState extends ConsumerState<GardenScreen> {
-  static const int rows = 6;
-  static const int cols = 10;
+enum _PlacementAction { move, store, grow }
 
-  List<List<Map<String, dynamic>?>> gardenGrid = List.generate(
-    rows,
-        (_) => List.filled(cols, null),
-  );
+class _GardenScreenState extends State<GardenScreen> {
+  late final GardenStore _store = widget.store ?? FirestoreGardenStore();
+  final _zoneHistory = <GardenZone>[firstYard];
+  GardenState? _garden;
+  String? _loadError;
+  String? _selectedType;
+  String? _movingId;
+  bool _saving = false;
 
-  String? selectedItem = 'rose';
+  GardenZone get _zone => _zoneHistory.last;
 
   @override
   void initState() {
     super.initState();
-    loadGardenData();
+    _load();
   }
 
-  Future<void> loadGardenData() async {
-    final service = GardenFirestoreService();
-    final data = await service.loadGardenData();
-    if (!mounted) return;
-    if (data != null) {
-      ref.read(pointsProvider.notifier).state = data['points'] ?? 0;
-      ref.read(inventoryProvider.notifier)
-          .setInventory(Map<String, int>.from(data['inventory'] ?? {}));
-      final savedGrid = List<Map<String, dynamic>>.from(data['garden'] ?? []);
-      setState(() {
-        for (var item in savedGrid) {
-          final row = item['row'];
-          final col = item['col'];
-          final type = item['type'];
-          final growth = item['growth'] ?? 0;
-          if (row is int && col is int && type is String) {
-            gardenGrid[row][col] = {
-              'type': type,
-              'growth': growth,
-            };
-          }
-        }
-      });
-      ref.read(gardenLoadedProvider.notifier).state = true;
-    }
-  }
-
-  Future<void> saveGardenData() async {
-    final service = GardenFirestoreService();
-    final points = ref.read(pointsProvider);
-    final inventory = ref.read(inventoryProvider);
-
-    final gardenData = <Map<String, dynamic>>[];
-    for (int row = 0; row < rows; row++) {
-      for (int col = 0; col < cols; col++) {
-        final cell = gardenGrid[row][col];
-        if (cell != null) {
-          gardenData.add({
-            'row': row,
-            'col': col,
-            'type': cell['type'],
-            'growth': cell['growth'],
-          });
-        }
+  Future<void> _load() async {
+    try {
+      final state = await _store.load();
+      if (mounted) setState(() => _garden = state);
+    } catch (error) {
+      if (mounted) {
+        setState(() => _loadError =
+            error is GardenActionError ? error.message : '정원을 불러오지 못했어요.');
       }
     }
+  }
 
-    await service.saveGardenData(
-      points: points,
-      inventory: inventory,
-      gardenGrid: gardenData,
+  Future<bool> _save(void Function(GardenState) action) async {
+    if (_saving) return false;
+    setState(() => _saving = true);
+    try {
+      final state = await _store.update(action);
+      if (mounted) setState(() => _garden = state);
+      return mounted;
+    } catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+          content: Text(error is GardenActionError
+              ? error.message
+              : '변경 사항을 저장하지 못했어요. 다시 시도해 주세요.'),
+        ));
+      }
+      return false;
+    } finally {
+      if (mounted) setState(() => _saving = false);
+    }
+  }
+
+  String _name(String type) => plantCatalog[type]?.displayName ?? type;
+
+  void _select(String type, {String? movingId}) {
+    setState(() {
+      _selectedType = type;
+      _movingId = movingId;
+    });
+  }
+
+  void _clearSelection() {
+    _selectedType = null;
+    _movingId = null;
+  }
+
+  Future<void> _place(GardenSlot slot, String type) async {
+    final zone = _zone;
+    final movingId = _movingId;
+    if (await _save(
+            (state) => state.place(zone, slot, type, fromId: movingId)) &&
+        mounted) {
+      setState(_clearSelection);
+    }
+  }
+
+  Future<void> _inventory() async {
+    final garden = _garden!;
+    final legacy = garden.placements.where((item) => item.isLegacy);
+    final selection = await _sheet<({String type, String? movingId})>(
+      '보관함',
+      [
+        for (final entry in plantCatalog.entries)
+          ListTile(
+            enabled: (garden.inventory[entry.key] ?? 0) > 0,
+            leading: _thumbnail(entry.key),
+            title: Text(entry.value.displayName),
+            trailing: Text('${garden.inventory[entry.key] ?? 0}개'),
+            onTap: (garden.inventory[entry.key] ?? 0) > 0
+                ? () =>
+                    Navigator.pop(context, (type: entry.key, movingId: null))
+                : null,
+          ),
+        if (legacy.isNotEmpty) ...[
+          const Padding(
+            padding: EdgeInsets.fromLTRB(16, 20, 16, 8),
+            child: Text('이전 정원 배치'),
+          ),
+          for (final item in legacy)
+            ListTile(
+              leading: _thumbnail(item.type, item.growth),
+              title: Text(_name(item.type)),
+              trailing: const Text('새 위치에 배치'),
+              enabled:
+                  _zone.slots.any((slot) => slot.items.contains(item.type)),
+              onTap: _zone.slots.any((slot) => slot.items.contains(item.type))
+                  ? () => Navigator.pop(
+                      context, (type: item.type, movingId: item.id))
+                  : null,
+            ),
+        ],
+      ],
+    );
+    if (selection != null && mounted) {
+      _select(selection.type, movingId: selection.movingId);
+    }
+  }
+
+  Future<void> _shop() async {
+    final points = _garden!.points;
+    final type = await _sheet<String>('상점 · ${points}P', [
+      for (final entry in plantCatalog.entries)
+        ListTile(
+          enabled: points >= entry.value.price,
+          leading: _thumbnail(entry.key),
+          title: Text(entry.value.displayName),
+          trailing: Text('${entry.value.price}P'),
+          onTap: points >= entry.value.price
+              ? () => Navigator.pop(context, entry.key)
+              : null,
+        ),
+    ]);
+    if (type != null && mounted && await _save((state) => state.buy(type))) {
+      _select(type);
+    }
+  }
+
+  Future<void> _editPlacement(GardenPlacement placement) async {
+    final canGrow = plantCatalog.containsKey(placement.type) &&
+        placement.growth >= 0 &&
+        placement.growth < growthCosts.length;
+    final action = await _sheet<_PlacementAction>(_name(placement.type), [
+      ListTile(
+        leading: const Icon(Icons.open_with),
+        title: const Text('위치 옮기기'),
+        onTap: () => Navigator.pop(context, _PlacementAction.move),
+      ),
+      ListTile(
+        leading: const Icon(Icons.inventory_2_outlined),
+        title: const Text('보관함으로 옮기기'),
+        onTap: () => Navigator.pop(context, _PlacementAction.store),
+      ),
+      if (canGrow)
+        ListTile(
+          leading: const Icon(Icons.eco_outlined),
+          title: const Text('성장시키기'),
+          trailing: Text('${growthCosts[placement.growth]}P'),
+          onTap: () => Navigator.pop(context, _PlacementAction.grow),
+        ),
+    ]);
+    if (!mounted) return;
+    switch (action) {
+      case _PlacementAction.move:
+        _select(placement.type, movingId: placement.id);
+      case _PlacementAction.store:
+        await _save((state) => state.putAway(placement.id));
+      case _PlacementAction.grow:
+        await _save((state) => state.grow(placement.id));
+      case null:
+        break;
+    }
+  }
+
+  Future<void> _openPassage(GardenPassage passage) async {
+    final zone = await _sheet<GardenZone>('돌길 너머', [
+      for (final destination in passage.destinations)
+        ListTile(
+          leading: const Icon(Icons.park_outlined),
+          title: Text(destination.label),
+          trailing: gardenZones.containsKey(destination.zoneId)
+              ? const Icon(Icons.chevron_right)
+              : const Text('준비 중'),
+          onTap: gardenZones.containsKey(destination.zoneId)
+              ? () => Navigator.pop(context, gardenZones[destination.zoneId])
+              : null,
+        ),
+    ]);
+    if (zone == null || !mounted) return;
+    setState(() {
+      _zoneHistory.add(zone);
+      _clearSelection();
+    });
+  }
+
+  Future<T?> _sheet<T>(String title, List<Widget> body) {
+    return showModalBottomSheet<T>(
+      context: context,
+      isScrollControlled: true,
+      showDragHandle: true,
+      useSafeArea: true,
+      builder: (context) => SafeArea(
+        top: false,
+        child: ConstrainedBox(
+          constraints: BoxConstraints(
+            maxHeight: MediaQuery.sizeOf(context).height * .62,
+          ),
+          child: ListView(
+            shrinkWrap: true,
+            padding: const EdgeInsets.fromLTRB(12, 0, 12, 12),
+            children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+                child:
+                    Text(title, style: Theme.of(context).textTheme.titleLarge),
+              ),
+              ...body,
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _thumbnail(String type, [int growth = 0]) {
+    final art = gardenItemArt(type, growth);
+    return SizedBox(
+      width: 44,
+      height: 42,
+      child: art == null
+          ? const Icon(Icons.inventory_2_outlined)
+          : Image.asset(art, fit: BoxFit.contain, excludeFromSemantics: true),
     );
   }
 
   @override
   Widget build(BuildContext context) {
-    final inventory = ref.watch(inventoryProvider);
-    final inventoryNotifier = ref.read(inventoryProvider.notifier);
-
+    final scheme = Theme.of(context).colorScheme;
+    final garden = _garden;
+    final selected = _selectedType;
+    final canPlace = selected != null &&
+        _zone.slots.any(
+          (slot) =>
+              slot.items.contains(selected) &&
+              garden?.at(_zone.id, slot.id) == null,
+        );
     return Scaffold(
-      appBar: AppBar(title: const Text('나의 정원')),
-      body: Column(
-        children: [
-          const SizedBox(height: 10),
-          Expanded(
-            child: GridView.builder(
-              itemCount: rows * cols,
-              gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-                crossAxisCount: cols,
+      appBar: AppBar(
+        title: const Text('나의 정원'),
+        actions: [
+          if (garden != null)
+            Container(
+              margin: const EdgeInsets.only(right: 16),
+              padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 7),
+              decoration: BoxDecoration(
+                borderRadius: BorderRadius.circular(20),
+                color: scheme.secondaryContainer,
               ),
-              itemBuilder: (context, index) {
-                int row = index ~/ cols;
-                int col = index % cols;
-                final cell = gardenGrid[row][col];
-
-                return GestureDetector(
-                  onTap: () async {
-                    final points = ref.read(pointsProvider);
-
-                    if (cell == null && selectedItem != null) {
-                      if ((inventory[selectedItem!] ?? 0) > 0) {
-                        setState(() {
-                          gardenGrid[row][col] = {
-                            'type': selectedItem!,
-                            'growth': 0,
-                          };
-                        });
-                        inventoryNotifier.removeItem(selectedItem!);
-                        await saveGardenData();
-                      }
-                    } else if (cell != null) {
-                      final type = cell['type'];
-                      final growth = cell['growth'] ?? 0;
-
-                      if (growth < 3 && plantCatalog.containsKey(type)) {
-                        final cost = growthCosts[growth];
-                        if (points >= cost) {
-                          setState(() {
-                            gardenGrid[row][col] = {
-                              'type': type,
-                              'growth': growth + 1,
-                            };
-                          });
-                          ref.read(pointsProvider.notifier).state -= cost;
-                          await saveGardenData();
-                          ScaffoldMessenger.of(context).showSnackBar(
-                            SnackBar(content: Text('$type 성장! (단계 ${growth + 1})')),
-                          );
-                        } else {
-                          ScaffoldMessenger.of(context).showSnackBar(
-                            const SnackBar(content: Text('포인트가 부족합니다!')),
-                          );
-                        }
-                      }
-                    }
-                  },
-                  child: Container(
-                    margin: const EdgeInsets.all(1),
-                    decoration: BoxDecoration(
-                      color: Colors.green[100],
-                      border: Border.all(color: Colors.green),
-                    ),
-                    child: Center(
-                      child: cell != null && plantCatalog.containsKey(cell['type'])
-                          ? Image.asset(
-                        plantCatalog[cell['type']]!.stages[cell['growth'] ?? 0],
-                        width: 32,
-                        height: 32,
-                      )
-                          : const SizedBox.shrink(),
-                    ),
-                  ),
-                );
-              },
+              child: Text(
+                '${garden.points}P',
+                style: TextStyle(
+                  color: scheme.onSecondaryContainer,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
             ),
-          ),
-          Container(
-            height: 160,
-            color: Colors.grey[200],
-            child: Column(
-              mainAxisAlignment: MainAxisAlignment.center,
+        ],
+      ),
+      body: SafeArea(
+        top: false,
+        minimum: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+        child: Column(
+          children: [
+            Row(
               children: [
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-                  children: plantCatalog.entries.map((entry) {
-                    final isSelected = selectedItem == entry.key;
-                    final item = entry.key;
-                    final count = inventory[item] ?? 0;
-                    final isDisabled = count == 0;
-
-                    return GestureDetector(
-                      onTap: isDisabled
-                          ? null
-                          : () {
-                        setState(() {
-                          selectedItem = item;
-                        });
-                      },
-                      child: Opacity(
-                        opacity: isDisabled ? 0.3 : 1.0,
-                        child: Column(
-                          mainAxisAlignment: MainAxisAlignment.center,
-                          children: [
-                            Image.asset(
-                              entry.value.stages[0],
-                              width: 32,
-                              height: 32,
-                            ),
-                            Text('${entry.value.displayName} ($count)'),
-                          ],
-                        ),
-                      ),
-                    );
-                  }).toList(),
-                ),
-                const SizedBox(height: 10),
-                ElevatedButton(
-                  onPressed: () {
-                    Navigator.push(
-                      context,
-                      MaterialPageRoute(builder: (_) => const ShopScreen()),
-                    );
-                  },
-                  child: const Text('상점으로 가기'),
-                ),
-                ElevatedButton(
-                  onPressed: () async {
-                    await saveGardenData();
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      const SnackBar(content: Text('저장 완료!')),
-                    );
-                  },
-                  child: const Text('저장하기'),
+                if (_zoneHistory.length > 1)
+                  IconButton(
+                    tooltip: '이전 구역',
+                    onPressed: _saving
+                        ? null
+                        : () => setState(() {
+                              _zoneHistory.removeLast();
+                              _clearSelection();
+                            }),
+                    icon: const Icon(Icons.arrow_back),
+                  ),
+                Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 8),
+                  child: Text(_zone.title,
+                      style: Theme.of(context).textTheme.titleLarge),
                 ),
               ],
             ),
+            Expanded(child: _map(garden, selected)),
+            if (_loadError != null)
+              Column(
+                children: [
+                  Text(_loadError!),
+                  TextButton(
+                    onPressed: () {
+                      setState(() => _loadError = null);
+                      _load();
+                    },
+                    child: const Text('다시 시도'),
+                  ),
+                ],
+              )
+            else if (garden == null || _saving)
+              const Padding(
+                padding: EdgeInsets.symmetric(vertical: 8),
+                child: LinearProgressIndicator(),
+              )
+            else if (selected != null)
+              Row(
+                children: [
+                  Expanded(
+                    child: Text(canPlace
+                        ? '${_name(selected)} 배치 위치를 선택하세요.'
+                        : '이 구역에 놓을 빈자리가 없어요.'),
+                  ),
+                  TextButton(
+                    onPressed: () => setState(_clearSelection),
+                    child: const Text('취소'),
+                  ),
+                ],
+              ),
+            const SizedBox(height: 10),
+            Row(
+              children: [
+                Expanded(
+                  child: OutlinedButton.icon(
+                    onPressed: garden == null || _saving ? null : _inventory,
+                    icon: const Icon(Icons.inventory_2_outlined),
+                    label: const Text('보관함'),
+                  ),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: FilledButton.icon(
+                    onPressed: garden == null || _saving ? null : _shop,
+                    icon: const Icon(Icons.storefront_outlined),
+                    label: const Text('상점'),
+                  ),
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _map(GardenState? garden, String? selected) {
+    final zone = _zone;
+    final slots = [...zone.slots]..sort((a, b) => a.y.compareTo(b.y));
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final width = math.min(
+            constraints.maxWidth, constraints.maxHeight * zone.aspectRatio);
+        final height = width / zone.aspectRatio;
+        return Center(
+          child: SizedBox(
+            width: width,
+            height: height,
+            child: ClipRRect(
+              borderRadius: BorderRadius.circular(24),
+              child: Stack(
+                fit: StackFit.expand,
+                children: [
+                  Image.asset(zone.background,
+                      fit: BoxFit.cover, excludeFromSemantics: true),
+                  if (garden != null)
+                    for (final slot in slots)
+                      if (garden.at(zone.id, slot.id) case final item?)
+                        _sprite(item, slot, width, height, selected),
+                  for (final passage in zone.passages)
+                    _pin(
+                      x: passage.x * width,
+                      y: passage.y * height,
+                      label: '돌길 너머',
+                      icon: Icons.arrow_forward_rounded,
+                      onTap: _saving ? null : () => _openPassage(passage),
+                    ),
+                  if (garden != null && selected != null)
+                    for (final slot in slots)
+                      if (slot.items.contains(selected) &&
+                          garden.at(zone.id, slot.id) == null)
+                        _pin(
+                          x: slot.x * width,
+                          y: slot.y * height,
+                          label: slot.label,
+                          icon: Icons.add_rounded,
+                          onTap: _saving ? null : () => _place(slot, selected),
+                        ),
+                ],
+              ),
+            ),
           ),
-        ],
+        );
+      },
+    );
+  }
+
+  Widget _sprite(GardenPlacement item, GardenSlot slot, double width,
+      double height, String? selected) {
+    final art = gardenItemArt(item.type, item.growth);
+    if (art == null) return const SizedBox.shrink();
+    final scale = item.type == 'tree' ? 1 : 1 + .045 * item.growth.clamp(0, 3);
+    final size = width * slot.width * scale;
+    return Positioned(
+      left: width * slot.x - size / 2,
+      top: height * slot.y - size,
+      width: size,
+      height: size,
+      child: Semantics(
+        label: '${_name(item.type)} · ${slot.label}',
+        button: true,
+        child: GestureDetector(
+          onTap:
+              _saving || selected != null ? null : () => _editPlacement(item),
+          behavior: HitTestBehavior.opaque,
+          child: Opacity(
+            opacity: item.id == _movingId ? .5 : 1,
+            child: Image.asset(art,
+                alignment: Alignment.bottomCenter,
+                fit: BoxFit.contain,
+                excludeFromSemantics: true),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _pin({
+    required double x,
+    required double y,
+    required String label,
+    required IconData icon,
+    required VoidCallback? onTap,
+  }) {
+    final scheme = Theme.of(context).colorScheme;
+    return Positioned(
+      left: x - 24,
+      top: y - 24,
+      child: IconButton.filled(
+        tooltip: label,
+        onPressed: onTap,
+        style: IconButton.styleFrom(
+          backgroundColor: scheme.surface,
+          foregroundColor: scheme.primary,
+          minimumSize: const Size.square(48),
+          side: BorderSide(color: scheme.outlineVariant),
+        ),
+        icon: Icon(icon, size: 20),
       ),
     );
   }

@@ -11,6 +11,7 @@ import 'package:langarden_common/theme.dart';
 import 'package:langarden_common/providers/theme_provider.dart';
 import 'package:audio_service/audio_service.dart';
 import 'package:langbat/services/audio_handler.dart';
+import 'package:langbat/theme/langbat_theme.dart';
 
 final GlobalKey<NavigatorState> navigatorKey = GlobalKey<NavigatorState>();
 
@@ -86,7 +87,7 @@ class LangbatApp extends ConsumerWidget {
     return MaterialApp(
       navigatorKey: navigatorKey, // GlobalKey 할당
       title: AppConstants.appName,
-      theme: AppTheme.lightTheme,
+      theme: langbatLightTheme,
       darkTheme: AppTheme.darkTheme,
       themeMode: themeMode,
       builder: (context, child) {
