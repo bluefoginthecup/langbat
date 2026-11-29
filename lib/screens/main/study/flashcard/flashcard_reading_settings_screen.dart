@@ -3,11 +3,18 @@ import 'package:flutter/material.dart';
 import 'flashcard_reading.dart';
 import 'flashcard_step_editor.dart';
 
+typedef FlashcardReadingTemplate = ({
+  List<FlashcardReadingStep> steps,
+  double? cardGap,
+});
+
 class FlashcardReadingSettingsScreen extends StatelessWidget {
   const FlashcardReadingSettingsScreen({
     super.key,
     required this.settings,
+    required this.templates,
     required this.onPreset,
+    required this.onSaveTemplate,
     required this.onEditStep,
     required this.onAddStep,
     required this.onCardGap,
@@ -18,7 +25,9 @@ class FlashcardReadingSettingsScreen extends StatelessWidget {
   });
 
   final FlashcardReadingSettings settings;
-  final ValueChanged<List<FlashcardReadingStep>> onPreset;
+  final Map<String, FlashcardReadingTemplate> templates;
+  final ValueChanged<FlashcardReadingTemplate> onPreset;
+  final ValueChanged<String> onSaveTemplate;
   final ValueChanged<int> onEditStep;
   final VoidCallback onAddStep;
   final ValueChanged<double> onCardGap;
@@ -30,15 +39,63 @@ class FlashcardReadingSettingsScreen extends StatelessWidget {
   static const _front = FlashcardReadingStep();
   static const _back = FlashcardReadingStep(kind: FlashcardReadingKind.meaning);
   static const _presets = {
-    '기본 루틴': FlashcardReadingSettings.defaultPreset,
+    '기본': FlashcardReadingSettings.defaultPreset,
+    '전체 → 뜻': [_front, _back],
     '구간 따라 말하기': FlashcardReadingSettings.shadowingPreset,
     '문장 분석': FlashcardReadingSettings.analysisPreset,
     '원문 10회 · 뜻 1회': FlashcardReadingSettings.focusPreset,
-    '앞면 → 뒷면': [_front, _back],
     '뒷면 → 앞면': [_back, _front],
     '앞면만': [_front],
     '뒷면만': [_back],
   };
+
+  Future<void> _promptForTemplateName(BuildContext context) async {
+    final form = GlobalKey<FormState>();
+    var input = '';
+    final name = await showDialog<String>(
+      context: context,
+      builder: (dialogContext) {
+        void submit() {
+          if (form.currentState!.validate()) {
+            Navigator.of(dialogContext).pop(input.trim());
+          }
+        }
+
+        return AlertDialog(
+          title: const Text('재생 템플릿 저장'),
+          content: Form(
+            key: form,
+            child: TextFormField(
+              autofocus: true,
+              maxLength: 30,
+              textInputAction: TextInputAction.done,
+              decoration: const InputDecoration(labelText: '템플릿 이름'),
+              onChanged: (value) => input = value,
+              onFieldSubmitted: (_) => submit(),
+              validator: (value) {
+                final name = value?.trim() ?? '';
+                if (name.isEmpty) return '템플릿 이름을 입력하세요.';
+                if ([..._presets.keys, ...templates.keys].any(
+                  (existing) => existing.toLowerCase() == name.toLowerCase(),
+                )) {
+                  return '이미 같은 이름의 템플릿이 있어요.';
+                }
+                return null;
+              },
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(dialogContext).pop(),
+              child: const Text('취소'),
+            ),
+            FilledButton(onPressed: submit, child: const Text('저장')),
+          ],
+        );
+      },
+    );
+    if (name != null && context.mounted) onSaveTemplate(name);
+  }
 
   @override
   Widget build(BuildContext context) => Scaffold(
@@ -52,14 +109,44 @@ class FlashcardReadingSettingsScreen extends StatelessWidget {
                 '읽기 루틴',
                 style: Theme.of(context).textTheme.titleMedium,
               ),
-              trailing: PopupMenuButton<List<FlashcardReadingStep>>(
-                tooltip: '프리셋 선택',
-                onSelected: onPreset,
-                itemBuilder: (context) => [
-                  for (final preset in _presets.entries)
-                    PopupMenuItem(value: preset.value, child: Text(preset.key)),
+              trailing: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  PopupMenuButton<FlashcardReadingTemplate>(
+                    tooltip: '템플릿 선택',
+                    onSelected: onPreset,
+                    itemBuilder: (context) => [
+                      for (final preset in _presets.entries)
+                        PopupMenuItem(
+                          value: (
+                            steps: preset.value,
+                            cardGap: preset.key == '기본'
+                                ? FlashcardReadingSettings.defaultCardGap
+                                : null,
+                          ),
+                          child: Text(preset.key),
+                        ),
+                      if (templates.isNotEmpty) ...[
+                        const PopupMenuDivider(),
+                        const PopupMenuItem(
+                          enabled: false,
+                          child: Text('내 템플릿'),
+                        ),
+                        for (final template in templates.entries)
+                          PopupMenuItem(
+                            value: template.value,
+                            child: Text(template.key),
+                          ),
+                      ],
+                    ],
+                    child: const Text('템플릿'),
+                  ),
+                  IconButton(
+                    tooltip: '현재 순서를 템플릿으로 저장',
+                    onPressed: () => _promptForTemplateName(context),
+                    icon: const Icon(Icons.bookmark_add_outlined),
+                  ),
                 ],
-                child: const Text('프리셋'),
               ),
             ),
             for (var i = 0; i < settings.steps.length; i++)

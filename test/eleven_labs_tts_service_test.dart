@@ -14,6 +14,7 @@ import 'package:langbat/screens/main/study/flashcard/flashcard_reading.dart';
 import 'package:langbat/screens/main/study/flashcard/flashcard_study_screen.dart';
 import 'package:langbat/screens/main/study/flashcard/flashcard_step_editor.dart';
 import 'package:langbat/services/audio_handler.dart';
+import 'package:langbat/src/repos/local_models.dart';
 import 'package:langbat/src/services/app_path_service.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -446,6 +447,99 @@ void main() {
     expect(speech, [text]);
   });
 
+  testWidgets('sets keep separate routines and can reuse a saved template',
+      (tester) async {
+    final legacy = jsonEncode(const FlashcardReadingSettings(
+      enabled: true,
+      steps: [FlashcardReadingStep(kind: FlashcardReadingKind.meaning)],
+      cardGap: 2,
+    ).toJson());
+    SharedPreferences.setMockInitialValues(
+        {'flashcardAdvancedReading': legacy});
+    const ttsChannel = MethodChannel('flutter_tts');
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(
+      ttsChannel,
+      (call) async => call.method == 'getVoices' ? <Object>[] : 1,
+    );
+    addTearDown(() => messenger.setMockMethodCallHandler(ttsChannel, null));
+
+    Future<void> openSet(String id) async {
+      final date = DateTime(2026);
+      await tester.pumpWidget(MaterialApp(
+        key: UniqueKey(),
+        home: FlashcardStudyScreen(
+          set: LocalFlashcardSet(
+            id: id,
+            title: '스페인어',
+            description: '',
+            createdAt: date,
+            updatedAt: date,
+            itemCount: 1,
+          ),
+          flashcards: const [
+            {'text': 'Buenos días', 'meaning': '좋은 아침'},
+          ],
+        ),
+      ));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('설정'));
+      await tester.pumpAndSettle();
+    }
+
+    Future<void> selectPreset(String label) async {
+      await tester.tap(find.byTooltip('템플릿 선택'));
+      await tester.pumpAndSettle();
+      final preset = find.text(label);
+      await tester.ensureVisible(preset);
+      await tester.tap(preset);
+      await tester.pumpAndSettle();
+    }
+
+    await openSet('travel');
+    expect(find.text('1. 뒷면 뜻'), findsOneWidget);
+    expect(tester.widget<Slider>(find.byType(Slider)).value, 2);
+    await selectPreset('기본');
+    expect(find.text('1. 전체 문장'), findsOneWidget);
+    expect(find.text('2. 뒷면 뜻'), findsOneWidget);
+    expect(find.text('3. 구간 읽기'), findsOneWidget);
+    expect(find.text('4. 전체 문장'), findsOneWidget);
+    expect(find.text('5회 · 0.8배'), findsOneWidget);
+    tester.widget<Slider>(find.byType(Slider)).onChangeEnd!(6);
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('현재 순서를 템플릿으로 저장'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextFormField), '여행 복습');
+    await tester.tap(find.text('저장'));
+    await tester.pumpAndSettle();
+
+    await openSet('daily');
+    expect(find.text('1. 뒷면 뜻'), findsOneWidget);
+    expect(tester.widget<Slider>(find.byType(Slider)).value, 2);
+    await selectPreset('전체 → 뜻');
+    expect(find.text('1. 전체 문장'), findsOneWidget);
+    expect(find.text('2. 뒷면 뜻'), findsOneWidget);
+    expect(find.text('3. 구간 읽기'), findsNothing);
+
+    await openSet('travel');
+    expect(find.text('1. 전체 문장'), findsOneWidget);
+    expect(find.text('2. 뒷면 뜻'), findsOneWidget);
+    expect(find.text('5회 · 0.8배'), findsOneWidget);
+    expect(tester.widget<Slider>(find.byType(Slider)).value, 6);
+
+    await openSet('daily');
+    expect(find.text('1. 전체 문장'), findsOneWidget);
+    expect(find.text('2. 뒷면 뜻'), findsOneWidget);
+    expect(find.text('3. 구간 읽기'), findsNothing);
+    expect(tester.widget<Slider>(find.byType(Slider)).value, 2);
+    await selectPreset('여행 복습');
+    expect(find.text('5회 · 0.8배'), findsOneWidget);
+    expect(tester.widget<Slider>(find.byType(Slider)).value, 6);
+    final prefs = await SharedPreferences.getInstance();
+    expect(prefs.getString('flashcardAdvancedReading'), legacy);
+  });
+
   testWidgets('unified settings and held chips edit the same stored routine',
       (tester) async {
     SharedPreferences.setMockInitialValues({'readingMode': '뒤앞'});
@@ -482,7 +576,7 @@ void main() {
     expect(find.text('고급 읽기 사용'), findsNothing);
     expect(find.text('음성'), findsOneWidget);
     expect(find.text('학습 및 화면'), findsOneWidget);
-    await tester.tap(find.byTooltip('프리셋 선택'));
+    await tester.tap(find.byTooltip('템플릿 선택'));
     await tester.pumpAndSettle();
     final focusPreset = find.text('원문 10회 · 뜻 1회');
     await tester.ensureVisible(focusPreset);

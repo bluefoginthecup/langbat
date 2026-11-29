@@ -67,6 +67,7 @@ dependencies:
   just_audio: ^0.9.46
   firebase_auth: any
   shared_preferences: ^2.5.3
+  wakelock_plus: 1.2.11
 dev_dependencies:
   flutter_test:
     sdk: flutter

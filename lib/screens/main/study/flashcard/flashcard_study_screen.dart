@@ -5,9 +5,12 @@ import 'package:crypto/crypto.dart' show sha256;
 import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart'
+    show MissingPluginException, PlatformException;
 import 'package:flutter_tts/flutter_tts.dart';
 import 'package:intl/intl.dart' show DateFormat, NumberFormat;
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:wakelock_plus/wakelock_plus.dart';
 import 'package:langbat/features/photo_flashcards/data/eleven_labs_tts_service.dart';
 import 'package:langbat/services/audio_handler.dart';
 import 'package:cached_network_image/cached_network_image.dart';
@@ -82,6 +85,7 @@ class _FlashcardStudyScreenState extends State<FlashcardStudyScreen> {
   double _fontSize = 40.0;
   double _legacyDeviceRate = 0.5;
   bool _useElevenLabs = false;
+  bool _keepScreenAwake = true;
   String _elevenLabsApiKey = '';
   String _elevenLabsFrontVoiceId = '';
   String _elevenLabsBackVoiceId = '';
@@ -92,6 +96,12 @@ class _FlashcardStudyScreenState extends State<FlashcardStudyScreen> {
   ElevenLabsSubscriptionUsage? _elevenLabsUsage;
   FlashcardReadingSettings _advancedReading = const FlashcardReadingSettings();
   static const _advancedReadingKey = 'flashcardAdvancedReading';
+  static const _readingTemplatesKey = 'flashcardReadingTemplates';
+  String? get _setReadingRoutineKey =>
+      widget.set == null ? null : 'flashcardReadingRoutine.${widget.set!.id}';
+  static const _keepScreenAwakeKey = 'flashcardKeepScreenAwake';
+  Future<void> _screenAwakeWrite = Future.value();
+  bool? _screenAwakeTarget;
 
   bool get _elevenLabsConfigured =>
       (_advancedReading.cacheOnly || _elevenLabsApiKey.trim().isNotEmpty) &&
@@ -197,6 +207,7 @@ class _FlashcardStudyScreenState extends State<FlashcardStudyScreen> {
     _playbackGeneration += 1;
     _isPlaying = false;
     _isPaused = false;
+    _syncScreenAwake();
     _stopCountdown();
     final saving = _pauseStudyRecord();
     if (_ttsEnabled) {
@@ -211,6 +222,7 @@ class _FlashcardStudyScreenState extends State<FlashcardStudyScreen> {
     _playbackGeneration += 1;
     _isPlaying = false;
     _isPaused = false;
+    _syncScreenAwake();
     _stopCountdown();
     unawaited(_pauseStudyRecord());
     if (_mediaHandler?.onFlashcardCommand == _mediaCommand) {
@@ -391,6 +403,7 @@ class _FlashcardStudyScreenState extends State<FlashcardStudyScreen> {
             _timerMinutes > 0 ? Duration(minutes: _timerMinutes) : null;
       }
     });
+    _syncScreenAwake();
 
     await _pendingPlaybackStop;
     if (!_isCurrentPlayback(generation)) return;
@@ -418,6 +431,7 @@ class _FlashcardStudyScreenState extends State<FlashcardStudyScreen> {
       _isPaused = false;
       _remainingTime = null;
     });
+    _syncScreenAwake();
   }
 
   void _pauseTTS({bool keepMediaControls = false}) {
@@ -431,6 +445,7 @@ class _FlashcardStudyScreenState extends State<FlashcardStudyScreen> {
       _activeRoutineStepIndex = null;
       _isPlaying = false;
     });
+    _syncScreenAwake();
     if (_ttsEnabled) {
       _pendingPlaybackStop =
           _stopPlaybackAudio(keepMediaControls: keepMediaControls);
@@ -493,6 +508,7 @@ class _FlashcardStudyScreenState extends State<FlashcardStudyScreen> {
     await prefs.setString('backVoiceName', _backVoice?['name'] ?? '');
     await prefs.setString('backVoiceLocale', _backVoice?['locale'] ?? '');
     await prefs.setDouble('flashcardFontSize', _fontSize);
+    await prefs.setBool(_keepScreenAwakeKey, _keepScreenAwake);
   }
 
   Future<void> loadTTSSettingsLocally() async {
@@ -536,6 +552,22 @@ class _FlashcardStudyScreenState extends State<FlashcardStudyScreen> {
         _advancedReading = _advancedReading.copyWith(enabled: true);
       }
     }
+    if (_setReadingRoutineKey case final key?) {
+      final savedRoutine = prefs.getString(key);
+      if (savedRoutine != null) {
+        try {
+          final routine = FlashcardReadingSettings.fromJson(
+            jsonDecode(savedRoutine) as Map<String, dynamic>,
+          );
+          _advancedReading = _advancedReading.copyWith(
+            steps: routine.steps,
+            cardGap: routine.cardGap,
+          );
+        } catch (error) {
+          debugPrint('Failed to read flashcard set routine: $error');
+        }
+      }
+    }
     final legacyFont = prefs.getDouble('fontSize');
     setState(() {
       _shuffleEnabled = prefs.getBool('shuffleEnabled') ?? _shuffleEnabled;
@@ -548,6 +580,7 @@ class _FlashcardStudyScreenState extends State<FlashcardStudyScreen> {
           .clamp(24, 64)
           .toDouble();
       _useElevenLabs = prefs.getBool('photoTtsUseElevenLabs') ?? _useElevenLabs;
+      _keepScreenAwake = prefs.getBool(_keepScreenAwakeKey) ?? _keepScreenAwake;
       _elevenLabsApiKey =
           prefs.getString('photoTtsElevenLabsApiKey') ?? _elevenLabsApiKey;
       _elevenLabsFrontVoiceId =
@@ -688,6 +721,9 @@ class _FlashcardStudyScreenState extends State<FlashcardStudyScreen> {
 
   Future<void> _openSettings() async {
     if (_isPlaying) _pauseTTS();
+    final prefs = await SharedPreferences.getInstance();
+    if (!mounted) return;
+    final templates = _loadReadingTemplates(prefs);
     final restart = await Navigator.of(context).push<bool>(
       MaterialPageRoute<bool>(
         builder: (context) => StatefulBuilder(
@@ -704,21 +740,62 @@ class _FlashcardStudyScreenState extends State<FlashcardStudyScreen> {
 
             return FlashcardReadingSettingsScreen(
               settings: _advancedReading,
-              onPreset: (steps) => update(() {
-                _saveAdvancedReading(_advancedReading.copyWith(
-                  steps: steps,
-                  cardGap:
-                      identical(steps, FlashcardReadingSettings.defaultPreset)
-                          ? FlashcardReadingSettings.defaultCardGap
-                          : null,
-                ));
+              templates: templates,
+              onPreset: (template) => update(() {
+                _saveAdvancedReading(
+                  _advancedReading.copyWith(
+                    steps: template.steps,
+                    cardGap: template.cardGap,
+                  ),
+                  saveRoutine: true,
+                );
               }),
+              onSaveTemplate: (name) async {
+                final template = (
+                  steps: List<FlashcardReadingStep>.unmodifiable(
+                    _advancedReading.steps,
+                  ),
+                  cardGap: _advancedReading.cardGap,
+                );
+                update(() => templates[name] = template);
+                try {
+                  final saved = await prefs.setString(
+                    _readingTemplatesKey,
+                    jsonEncode({
+                      for (final entry in templates.entries)
+                        entry.key: {
+                          'steps': [
+                            for (final step in entry.value.steps) step.toJson(),
+                          ],
+                          'cardGap': entry.value.cardGap,
+                        },
+                    }),
+                  );
+                  if (!saved) throw StateError('Template save rejected');
+                } catch (error) {
+                  debugPrint('Failed to save flashcard template: $error');
+                  templates.remove(name);
+                  if (!settingsContext.mounted) return;
+                  refresh(() {});
+                  ScaffoldMessenger.of(settingsContext).showSnackBar(
+                    const SnackBar(content: Text('템플릿을 저장하지 못했어요.')),
+                  );
+                  return;
+                }
+                if (!settingsContext.mounted) return;
+                ScaffoldMessenger.of(settingsContext).showSnackBar(
+                  SnackBar(content: Text('‘$name’ 템플릿을 저장했어요.')),
+                );
+              },
               onEditStep: edit,
               onAddStep: () => edit(_advancedReading.steps.length),
               onCardGap: (gap) => update(() {
                 _advancedReading = _advancedReading.copyWith(cardGap: gap);
               }),
-              onCardGapSaved: (_) => _saveAdvancedReading(_advancedReading),
+              onCardGapSaved: (gap) => _saveAdvancedReading(
+                _advancedReading.copyWith(cardGap: gap),
+                saveRoutine: true,
+              ),
               onRestartCard: () => Navigator.of(settingsContext).pop(true),
               audioOptions: _audioOptions(settingsContext, update),
               studyOptions: _studyOptions(update),
@@ -727,14 +804,39 @@ class _FlashcardStudyScreenState extends State<FlashcardStudyScreen> {
         ),
       ),
     );
-    if (!mounted) return;
-    await _saveAdvancedReading(_advancedReading);
     if (mounted && restart == true) {
       _routinePosition = null;
       _routineHadAudioError = false;
       _saveProgress(_currentIndex);
       _startTTS(preserveRemainingTime: _isPaused);
     }
+  }
+
+  Map<String, FlashcardReadingTemplate> _loadReadingTemplates(
+    SharedPreferences prefs,
+  ) {
+    final templates = <String, FlashcardReadingTemplate>{};
+    final saved = prefs.get(_readingTemplatesKey);
+    if (saved is! String) return templates;
+    try {
+      final data = jsonDecode(saved) as Map<String, dynamic>;
+      for (final entry in data.entries) {
+        try {
+          final template = FlashcardReadingSettings.fromJson(
+            entry.value as Map<String, dynamic>,
+          );
+          templates[entry.key] = (
+            steps: template.steps,
+            cardGap: template.cardGap,
+          );
+        } catch (error) {
+          debugPrint('Failed to read a flashcard template: $error');
+        }
+      }
+    } catch (error) {
+      debugPrint('Failed to read flashcard templates: $error');
+    }
+    return templates;
   }
 
   String _cardSplitKey(Map<String, dynamic> card, String sentence) {
@@ -789,7 +891,10 @@ class _FlashcardStudyScreenState extends State<FlashcardStudyScreen> {
     );
   }
 
-  Future<void> _saveAdvancedReading(FlashcardReadingSettings settings) async {
+  Future<void> _saveAdvancedReading(
+    FlashcardReadingSettings settings, {
+    bool saveRoutine = false,
+  }) async {
     final position = _routinePosition;
     final finishedCard =
         position != null && position.step >= _advancedReading.steps.length;
@@ -822,7 +927,33 @@ class _FlashcardStudyScreenState extends State<FlashcardStudyScreen> {
     }
     setState(() => _advancedReading = settings);
     final prefs = await SharedPreferences.getInstance();
-    await prefs.setString(_advancedReadingKey, jsonEncode(settings.toJson()));
+    final json = settings.toJson();
+    final routineKey = _setReadingRoutineKey;
+    if (routineKey == null) {
+      await prefs.setString(_advancedReadingKey, jsonEncode(json));
+    } else if (saveRoutine) {
+      await prefs.setString(
+          routineKey,
+          jsonEncode({
+            'steps': json['steps'],
+            'cardGap': settings.cardGap,
+          }));
+    } else {
+      Map<String, dynamic> shared = {};
+      if (prefs.getString(_advancedReadingKey) case final saved?) {
+        try {
+          shared = jsonDecode(saved) as Map<String, dynamic>;
+        } catch (error) {
+          debugPrint('Failed to read shared flashcard settings: $error');
+        }
+      }
+      // Keep the existing shared routine as the default for unconfigured sets.
+      json.remove('enabled');
+      json.remove('steps');
+      json.remove('cardGap');
+      await prefs.setString(
+          _advancedReadingKey, jsonEncode({...shared, ...json}));
+    }
     if (mounted && !finishedCard && position != _routinePosition) {
       _saveProgress(_currentIndex);
     }
@@ -846,9 +977,11 @@ class _FlashcardStudyScreenState extends State<FlashcardStudyScreen> {
     if (order == null) return;
     final steps = _advancedReading.steps;
     setState(() => _draftStepOrder = null);
-    await _saveAdvancedReading(_advancedReading.copyWith(
-      steps: [for (final index in order) steps[index]],
-    ));
+    await _saveAdvancedReading(
+      _advancedReading
+          .copyWith(steps: [for (final index in order) steps[index]]),
+      saveRoutine: true,
+    );
   }
 
   Future<void> _editReadingStep(BuildContext anchor, int index) async {
@@ -902,8 +1035,12 @@ class _FlashcardStudyScreenState extends State<FlashcardStudyScreen> {
           if (added != null) steps.insert(index + 1, added.step);
         }
     }
-    if (mounted)
-      await _saveAdvancedReading(_advancedReading.copyWith(steps: steps));
+    if (mounted) {
+      await _saveAdvancedReading(
+        _advancedReading.copyWith(steps: steps),
+        saveRoutine: true,
+      );
+    }
   }
 
   static const _languages = {
@@ -1049,6 +1186,12 @@ class _FlashcardStudyScreenState extends State<FlashcardStudyScreen> {
 
   List<Widget> _studyOptions(void Function(VoidCallback) update) => [
         SwitchListTile(
+          title: const Text('재생 중 화면 켜두기'),
+          subtitle: const Text('플래시카드를 재생하는 동안 자동 잠금을 막습니다.'),
+          value: _keepScreenAwake,
+          onChanged: (value) => update(() => _setKeepScreenAwake(value)),
+        ),
+        SwitchListTile(
           title: const Text('셔플'),
           value: _shuffleEnabled,
           onChanged: (v) => update(() => _toggleShuffle(v)),
@@ -1078,6 +1221,31 @@ class _FlashcardStudyScreenState extends State<FlashcardStudyScreen> {
           onChangeEnd: (_) => saveTTSSettingsLocally(),
         ),
       ];
+
+  void _setKeepScreenAwake(bool enabled) {
+    setState(() => _keepScreenAwake = enabled);
+    _syncScreenAwake();
+    saveTTSSettingsLocally();
+  }
+
+  void _syncScreenAwake() {
+    final enabled = mounted && _keepScreenAwake && _isPlaying;
+    if (_screenAwakeTarget == enabled) return;
+    _screenAwakeTarget = enabled;
+    _screenAwakeWrite = _screenAwakeWrite.then((_) async {
+      try {
+        await WakelockPlus.toggle(enable: enabled);
+      } on MissingPluginException {
+        // Some test and desktop environments do not register the plugin.
+      } on PlatformException catch (error) {
+        if (error.code != 'channel-error') {
+          debugPrint('Failed to update flashcard screen wakelock: $error');
+        }
+      } catch (error) {
+        debugPrint('Failed to update flashcard screen wakelock: $error');
+      }
+    });
+  }
 
   bool _preparingCurrentSegments = false;
 
@@ -1283,6 +1451,7 @@ class _FlashcardStudyScreenState extends State<FlashcardStudyScreen> {
         );
       }
     });
+    _syncScreenAwake();
     saveTTSSettingsLocally();
   }
 
@@ -1323,6 +1492,7 @@ class _FlashcardStudyScreenState extends State<FlashcardStudyScreen> {
     final restartPlayback = _isPlaying && !previewing;
     final generation = ++_playbackGeneration;
     _isPlaying = false;
+    _syncScreenAwake();
     _previewStepIndex = null;
     _routinePosition = null;
     _routineHadAudioError = false;
@@ -1730,6 +1900,7 @@ class _FlashcardStudyScreenState extends State<FlashcardStudyScreen> {
       _isPlaying = true;
       _isPaused = false;
     });
+    _syncScreenAwake();
     try {
       await _pendingPlaybackStop;
       if (!_isCurrentPlayback(generation)) return;
@@ -1747,6 +1918,7 @@ class _FlashcardStudyScreenState extends State<FlashcardStudyScreen> {
           _isPlaying = false;
           _isPaused = _routinePosition != null;
         });
+        _syncScreenAwake();
         await (_pendingPlaybackStop = _stopPlaybackAudio());
       }
     }
