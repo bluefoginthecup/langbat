@@ -3,11 +3,14 @@ import 'package:langbat/src/db/app_database.dart';
 import 'package:langbat/src/repos/study_repository.dart';
 
 import '../garden/garden_screen.dart';
+import 'storybook_study_puzzle.dart';
 
 class StudyHistoryScreen extends StatefulWidget {
-  const StudyHistoryScreen({super.key, this.repository});
+  const StudyHistoryScreen(
+      {super.key, this.repository, this.now = DateTime.now});
 
   final StudyRepository? repository;
+  final DateTime Function() now;
 
   @override
   State<StudyHistoryScreen> createState() => _StudyHistoryScreenState();
@@ -15,10 +18,11 @@ class StudyHistoryScreen extends StatefulWidget {
 
 class _StudyHistoryScreenState extends State<StudyHistoryScreen> {
   late final _repository = widget.repository ?? StudyRepository();
-  late DateTime _selected = DateUtils.dateOnly(DateTime.now());
+  late DateTime _selected = DateUtils.dateOnly(widget.now());
   late DateTime _month = DateTime(_selected.year, _selected.month);
   late Stream<List<FlashcardStudyDay>> _records =
       _repository.watchFlashcardStudyMonth(_month);
+  bool _showPuzzle = true;
 
   void _showMonth(DateTime date) {
     setState(() {
@@ -33,7 +37,9 @@ class _StudyHistoryScreenState extends State<StudyHistoryScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final today = DateUtils.dateOnly(DateTime.now());
+    final today = DateUtils.dateOnly(widget.now());
+    final chapter = StorybookChapter.forMonth(_month);
+    final dayCount = DateUtils.getDaysInMonth(_month.year, _month.month);
     final canGoForward = _month.isBefore(DateTime(today.year, today.month));
     return Scaffold(
       appBar: AppBar(
@@ -98,13 +104,44 @@ class _StudyHistoryScreenState extends State<StudyHistoryScreen> {
                       ),
                     ],
                   ),
-                  _CalendarMonth(
-                    month: _month,
-                    today: today,
-                    selected: _selected,
-                    markedDays: markedDays,
-                    onSelected: (date) => setState(() => _selected = date),
-                  ),
+                  if (chapter != null)
+                    Align(
+                      alignment: Alignment.centerRight,
+                      child: TextButton.icon(
+                        onPressed: () =>
+                            setState(() => _showPuzzle = !_showPuzzle),
+                        icon: Icon(_showPuzzle
+                            ? Icons.calendar_month_outlined
+                            : Icons.extension_outlined),
+                        label: Text(_showPuzzle ? '달력 보기' : '퍼즐 보기'),
+                      ),
+                    ),
+                  if (chapter != null && _showPuzzle)
+                    StorybookStudyPuzzle(
+                      chapter: chapter,
+                      month: _month,
+                      selectedDay: _selected.day,
+                      today: DateUtils.isSameMonth(_month, today)
+                          ? today.day
+                          : null,
+                      revealedDays: {
+                        for (var day = 1; day <= dayCount; day++)
+                          if (markedDays.contains(studyDayKey(
+                              DateTime(_month.year, _month.month, day))))
+                            day,
+                      },
+                      onSelected: (day) => setState(() {
+                        _selected = DateTime(_month.year, _month.month, day);
+                      }),
+                    )
+                  else
+                    _CalendarMonth(
+                      month: _month,
+                      today: today,
+                      selected: _selected,
+                      markedDays: markedDays,
+                      onSelected: (date) => setState(() => _selected = date),
+                    ),
                   const Divider(height: 24),
                   Text(
                     '${_selected.month}월 ${_selected.day}일',

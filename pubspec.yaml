@@ -67,6 +67,7 @@ dependencies:
   just_audio: ^0.9.46
   firebase_auth: any
   shared_preferences: ^2.5.3
+  flutter_secure_storage: ^9.2.4
   wakelock_plus: 1.2.11
 dev_dependencies:
   flutter_test:
@@ -103,6 +104,7 @@ flutter:
     - assets/characters/
     - assets/plants/
     - assets/garden/
+    - assets/study_calendar/
     
   # To add assets to your application, add an assets section, like this:
   # assets:

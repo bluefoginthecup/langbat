@@ -9,7 +9,8 @@ import 'package:flutter/services.dart'
     show MissingPluginException, PlatformException;
 import 'package:flutter_tts/flutter_tts.dart';
 import 'package:intl/intl.dart' show DateFormat, NumberFormat;
-import 'package:shared_preferences/shared_preferences.dart';
+import 'package:langbat/src/services/study_preferences.dart';
+import 'package:langbat/src/services/app_path_service.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
 import 'package:langbat/features/photo_flashcards/data/eleven_labs_tts_service.dart';
 import 'package:langbat/services/audio_handler.dart';
@@ -33,10 +34,10 @@ class FlashcardStudyScreen extends StatefulWidget {
     required this.flashcards,
     this.set,
     this.studyRepository,
-    this.elevenLabs = const ElevenLabsTtsService(),
+    this.elevenLabs,
   });
 
-  final ElevenLabsTtsService elevenLabs;
+  final ElevenLabsTtsService? elevenLabs;
   final LocalFlashcardSet? set;
   final StudyRepository? studyRepository;
 
@@ -61,7 +62,7 @@ class _FlashcardStudyScreenState extends State<FlashcardStudyScreen> {
   bool _announcedCompletion = false;
   FlashcardStudyTracker? _studyTracker;
   bool _restoringProgress = false;
-  SharedPreferences? _progressPrefs;
+  StudyPreferences? _progressPrefs;
   Future<void> _progressWrite = Future.value();
   String? _lastProgress;
   String? _studyOrder;
@@ -72,7 +73,8 @@ class _FlashcardStudyScreenState extends State<FlashcardStudyScreen> {
   List<int>? _draftBoundaries;
   List<int>? _draftStepOrder;
   final FlutterTts _flutterTts = FlutterTts();
-  ElevenLabsTtsService get _elevenLabs => widget.elevenLabs;
+  late final _elevenLabs = widget.elevenLabs ??
+      ElevenLabsTtsService(paths: const AppPathService().pinned);
   late final _flashcardRepository =
       FlashcardRepository(db: widget.studyRepository?.db);
   late final _studyRepository = widget.studyRepository ?? StudyRepository();
@@ -497,7 +499,7 @@ class _FlashcardStudyScreenState extends State<FlashcardStudyScreen> {
   }
 
   Future<void> saveTTSSettingsLocally() async {
-    final prefs = await SharedPreferences.getInstance();
+    final prefs = await StudyPreferences.getInstance();
     await prefs.setBool('photoTtsUseElevenLabs', _useElevenLabs);
     await prefs.setBool('shuffleEnabled', _shuffleEnabled);
     await prefs.setInt('timerMinutes', _timerMinutes);
@@ -512,7 +514,7 @@ class _FlashcardStudyScreenState extends State<FlashcardStudyScreen> {
   }
 
   Future<void> loadTTSSettingsLocally() async {
-    final prefs = await SharedPreferences.getInstance();
+    final prefs = await StudyPreferences.getInstance();
     if (!mounted) return;
     final advanced = prefs.getString(_advancedReadingKey);
     if (advanced != null) {
@@ -622,7 +624,7 @@ class _FlashcardStudyScreenState extends State<FlashcardStudyScreen> {
     ]);
   }
 
-  void _restoreProgress(SharedPreferences prefs) {
+  void _restoreProgress(StudyPreferences prefs) {
     _progressPrefs = prefs;
     final saved = prefs.get(_progressKey);
     if (saved is! String) return;
@@ -721,7 +723,7 @@ class _FlashcardStudyScreenState extends State<FlashcardStudyScreen> {
 
   Future<void> _openSettings() async {
     if (_isPlaying) _pauseTTS();
-    final prefs = await SharedPreferences.getInstance();
+    final prefs = await StudyPreferences.getInstance();
     if (!mounted) return;
     final templates = _loadReadingTemplates(prefs);
     final restart = await Navigator.of(context).push<bool>(
@@ -813,7 +815,7 @@ class _FlashcardStudyScreenState extends State<FlashcardStudyScreen> {
   }
 
   Map<String, FlashcardReadingTemplate> _loadReadingTemplates(
-    SharedPreferences prefs,
+    StudyPreferences prefs,
   ) {
     final templates = <String, FlashcardReadingTemplate>{};
     final saved = prefs.get(_readingTemplatesKey);
@@ -926,7 +928,7 @@ class _FlashcardStudyScreenState extends State<FlashcardStudyScreen> {
       }
     }
     setState(() => _advancedReading = settings);
-    final prefs = await SharedPreferences.getInstance();
+    final prefs = await StudyPreferences.getInstance();
     final json = settings.toJson();
     final routineKey = _setReadingRoutineKey;
     if (routineKey == null) {
@@ -1317,7 +1319,7 @@ class _FlashcardStudyScreenState extends State<FlashcardStudyScreen> {
         return localeCompare == 0 ? aName.compareTo(bName) : localeCompare;
       });
 
-      final prefs = await SharedPreferences.getInstance();
+      final prefs = await StudyPreferences.getInstance();
       final frontVoice = _findStoredVoice(
         normalizedVoices,
         prefs.getString('frontVoiceName'),
@@ -2078,13 +2080,19 @@ class _FlashcardStudyScreenState extends State<FlashcardStudyScreen> {
   }
 
   Future<void> _givePoints() async {
-    if (_playCount == 0) return;
-    await _studyRepository.addPointLog(
-      type: '플래시카드 학습',
-      amount: _playCount,
-      description: '플래시카드 $_playCount장 학습',
-    );
+    final count = _playCount;
+    if (count == 0) return;
     _playCount = 0;
+    try {
+      await _studyRepository.addPointLog(
+        type: '플래시카드 학습',
+        amount: count,
+        description: '플래시카드 $count장 학습',
+      );
+    } catch (_) {
+      _playCount += count;
+      rethrow;
+    }
   }
 }
 

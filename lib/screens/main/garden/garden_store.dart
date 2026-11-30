@@ -1,6 +1,11 @@
-import 'package:cloud_firestore/cloud_firestore.dart';
+import 'dart:convert';
+
+import 'package:crypto/crypto.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:langarden_common/data/plant_catalog.dart';
+import 'package:langbat/src/services/sync_device_service.dart';
+import 'package:langbat/src/services/study_preferences.dart';
+import 'package:uuid/uuid.dart';
 
 import 'garden_layout.dart';
 
@@ -148,43 +153,74 @@ abstract class GardenStore {
 }
 
 class FirestoreGardenStore implements GardenStore {
-  DocumentReference<Map<String, dynamic>> get _user {
-    final uid = FirebaseAuth.instance.currentUser?.uid;
+  final _uid = FirebaseAuth.instance.currentUser?.uid;
+
+  SyncDeviceService get _device {
+    final uid = _uid;
     if (uid == null) throw const GardenActionError('정원을 보려면 로그인해 주세요.');
-    return FirebaseFirestore.instance.collection('users').doc(uid);
+    return SyncDeviceService(uid);
   }
 
   @override
   Future<GardenState> load() async {
-    final user = _user;
-    final garden = user.collection('gardens').doc('main');
-    final docs = await Future.wait([garden.get(), user.get()]);
+    final result = await _request('garden');
     return GardenState.fromDocuments(
-      docs[0].data(),
-      points: (docs[1].data()?['points'] as num?)?.toInt() ?? 0,
+      result['garden'] as Map<String, dynamic>?,
+      points: (result['points'] as num).toInt(),
     );
   }
 
   @override
   Future<GardenState> update(void Function(GardenState) action) {
-    final user = _user;
-    final garden = user.collection('gardens').doc('main');
-    return FirebaseFirestore.instance.runTransaction((transaction) async {
-      final gardenDoc = await transaction.get(garden);
-      final userDoc = await transaction.get(user);
-      final points = (userDoc.data()?['points'] as num?)?.toInt() ?? 0;
-      final state = GardenState.fromDocuments(gardenDoc.data(), points: points);
-      action(state);
-      if (gardenDoc.exists) {
-        transaction.update(garden, state.toDocument());
-      } else {
-        transaction.set(garden, state.toDocument());
+    throw UnsupportedError('정원 변경에 서버 명령이 필요합니다.');
+  }
+
+  Future<GardenState> command(Map<String, Object?> command) async {
+    final prefs = await StudyPreferences.getInstance(uid: _device.uid);
+    final digest = sha256.convert(utf8.encode(jsonEncode(command)));
+    final key = 'gardenPendingCommand.$digest';
+    final id = prefs.getString(key) ?? const Uuid().v4();
+    if (!await prefs.setString(key, id)) {
+      throw const GardenActionError('정원 변경을 준비하지 못했어요.');
+    }
+    final result = await _request(
+        'gardenAction',
+        {
+          'command': {'id': id, ...command},
+        },
+        () => prefs.remove(key));
+    await prefs.remove(key);
+    return GardenState.fromDocuments(
+      result['garden'] as Map<String, dynamic>?,
+      points: (result['points'] as num).toInt(),
+    );
+  }
+
+  Future<Map<String, dynamic>> _request(
+    String action, [
+    Map<String, Object?> data = const {},
+    Future<Object?> Function()? onRejected,
+  ]) async {
+    if (await _device.credentials() == null) {
+      throw const GardenActionError('계정 → 연결된 기기에서 이 기기를 연결해 주세요.');
+    }
+    try {
+      return await _device.request(action, data);
+    } on SyncException catch (error) {
+      if (error.code.startsWith('garden-') ||
+          error.code == 'insufficient-points') {
+        await onRejected?.call();
       }
-      if (state.points != points) {
-        transaction.set(
-            user, {'points': state.points}, SetOptions(merge: true));
-      }
-      return state;
-    });
+      throw GardenActionError(switch (error.code) {
+        'insufficient-points' => '포인트가 부족해요.',
+        'garden-insufficient-stock' => '보관 수량이 부족해요.',
+        'garden-slot-unavailable' => '다른 배치 위치를 선택해 주세요.',
+        'garden-item-missing' ||
+        'garden-item-changed' =>
+          '정원이 바뀌었어요. 다시 선택해 주세요.',
+        'garden-max-growth' => '이미 마지막 성장 단계예요.',
+        _ => error.toString(),
+      });
+    }
   }
 }

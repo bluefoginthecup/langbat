@@ -4,7 +4,9 @@ import 'package:flutter_riverpod/flutter_riverpod.dart'; // Riverpod import
 import 'package:firebase_core/firebase_core.dart';
 import 'package:langbat/firebase_options.dart';
 import 'package:langbat/screens/auth/launch_gate.dart';
+import 'package:langbat/src/services/account_sync_service.dart';
 import 'package:langbat/src/services/auth_service.dart';
+import 'package:langbat/src/services/study_preferences.dart';
 import 'screens/main/main_screen.dart';
 import 'package:langarden_common/constants.dart';
 import 'package:langarden_common/theme.dart';
@@ -99,8 +101,45 @@ class LangbatApp extends ConsumerWidget {
       },
       home: LaunchGate(
         authService: authService,
-        signedInBuilder: (_) => const MainScreen(),
+        signedInBuilder: (_) => const _AccountTheme(child: MainScreen()),
       ),
     );
   }
+}
+
+class _AccountTheme extends ConsumerStatefulWidget {
+  const _AccountTheme({required this.child});
+  final Widget child;
+
+  @override
+  ConsumerState<_AccountTheme> createState() => _AccountThemeState();
+}
+
+class _AccountThemeState extends ConsumerState<_AccountTheme> {
+  final _sync = AccountSyncService.current;
+
+  @override
+  void initState() {
+    super.initState();
+    _sync?.preferenceRevision.addListener(_load);
+    _load();
+  }
+
+  Future<void> _load() async {
+    final prefs = await StudyPreferences.getInstance(uid: _sync?.uid);
+    final name = prefs.getString('themeMode');
+    final mode =
+        ThemeMode.values.where((mode) => mode.name == name).firstOrNull ??
+            ThemeMode.system;
+    if (mounted) ref.read(themeModeProvider.notifier).setTheme(mode);
+  }
+
+  @override
+  void dispose() {
+    _sync?.preferenceRevision.removeListener(_load);
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => widget.child;
 }

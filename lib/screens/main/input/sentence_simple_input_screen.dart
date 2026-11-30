@@ -1,21 +1,26 @@
 import 'package:flutter/material.dart';
-import 'package:cloud_firestore/cloud_firestore.dart';
-import 'package:firebase_auth/firebase_auth.dart';
+import 'package:langbat/src/repos/term_repository.dart';
 
 class SentenceSimpleInputScreen extends StatefulWidget {
   const SentenceSimpleInputScreen({super.key});
 
   @override
-  _SentenceSimpleInputScreenState createState() => _SentenceSimpleInputScreenState();
+  _SentenceSimpleInputScreenState createState() =>
+      _SentenceSimpleInputScreenState();
 }
 
 class _SentenceSimpleInputScreenState extends State<SentenceSimpleInputScreen> {
   final TextEditingController _sentenceController = TextEditingController();
+  final _terms = TermRepository();
 
   Future<void> _saveSentences() async {
     final input = _sentenceController.text;
     // 각 줄을 하나의 문장으로 간주 (빈 줄은 제외)
-    final sentences = input.split('\n').map((s) => s.trim()).where((s) => s.isNotEmpty).toList();
+    final sentences = input
+        .split('\n')
+        .map((s) => s.trim())
+        .where((s) => s.isNotEmpty)
+        .toList();
 
     if (sentences.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
@@ -25,26 +30,18 @@ class _SentenceSimpleInputScreenState extends State<SentenceSimpleInputScreen> {
     }
 
     try {
-      // Firestore 배치 쓰기를 사용하여 여러 문장을 한 번에 저장
-      final batch = FirebaseFirestore.instance.batch();
-
-     final uid = FirebaseAuth.instance.currentUser!.uid;
-     final collectionRef = FirebaseFirestore.instance
-         .collection('users').doc(uid).collection('sentences');
-
-      for (var sentence in sentences) {
-        final docRef = collectionRef.doc(); // 자동 생성 ID 사용
-        batch.set(docRef, {
-          "sentence": sentence,
-          "createdAt": FieldValue.serverTimestamp(),
-        });
-      }
-      await batch.commit();
+      await _terms.db.transaction(() async {
+        for (final sentence in sentences) {
+          await _terms.addTerm(type: 'sentence', frontText: sentence);
+        }
+      });
+      if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text("문장 데이터가 저장되었습니다.")),
       );
       _sentenceController.clear();
     } catch (e) {
+      if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(content: Text("저장 실패: $e")),
       );

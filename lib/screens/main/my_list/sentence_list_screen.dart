@@ -22,7 +22,7 @@ class SentenceListScreen extends StatefulWidget {
 class _SentenceListScreenState extends State<SentenceListScreen> {
   final _termRepo = TermRepository();
   final _flashcardRepo = FlashcardRepository();
-  final _paths = const AppPathService();
+  final _paths = const AppPathService().pinned;
   final _selectedIds = <String>{};
   List<LocalTerm> _lastTerms = [];
 

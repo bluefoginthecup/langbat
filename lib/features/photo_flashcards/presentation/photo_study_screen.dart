@@ -3,7 +3,7 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter_tts/flutter_tts.dart';
 import 'package:intl/intl.dart' show DateFormat, NumberFormat;
-import 'package:shared_preferences/shared_preferences.dart';
+import 'package:langbat/src/services/study_preferences.dart';
 
 import 'package:langbat/features/photo_flashcards/data/eleven_labs_tts_service.dart';
 import 'package:langbat/features/photo_flashcards/data/photo_flashcard_models.dart';
@@ -31,7 +31,8 @@ class PhotoStudyScreen extends StatefulWidget {
 class _PhotoStudyScreenState extends State<PhotoStudyScreen> {
   final _tts = FlutterTts();
   final _repo = PhotoFlashcardRepository();
-  final _elevenLabs = const ElevenLabsTtsService();
+  final _paths = const AppPathService().pinned;
+  late final _elevenLabs = ElevenLabsTtsService(paths: _paths);
   int _cardIndex = 0;
   int _stage = 0;
   int _speakGeneration = 0;
@@ -340,7 +341,7 @@ class _PhotoStudyScreenState extends State<PhotoStudyScreen> {
       await _deleteFileIfExists(card.audioFrontAbsolutePath);
       await _deleteFileIfExists(card.audioBackAbsolutePath);
       final audioDir = Directory(
-        '${(await const AppPathService().generatedAudioRoot()).path}/${card.termId}',
+        '${(await _paths.generatedAudioRoot()).path}/${card.termId}',
       );
       if (await audioDir.exists()) {
         await for (final entity in audioDir.list()) {
@@ -544,7 +545,7 @@ class _PhotoStudyScreenState extends State<PhotoStudyScreen> {
   }
 
   Future<void> _loadTtsSettings() async {
-    final prefs = await SharedPreferences.getInstance();
+    final prefs = await StudyPreferences.getInstance();
     if (!mounted) return;
     setState(() {
       _readingMode = prefs.getString('photoTtsReadingMode') ??
@@ -587,7 +588,7 @@ class _PhotoStudyScreenState extends State<PhotoStudyScreen> {
   }
 
   Future<void> _saveTtsSettings() async {
-    final prefs = await SharedPreferences.getInstance();
+    final prefs = await StudyPreferences.getInstance();
     await prefs.setString('photoTtsReadingMode', _readingMode);
     await prefs.setInt('photoTtsRepeatCount', _repeatCount);
     await prefs.setBool('photoTtsShuffleEnabled', _shuffleEnabled);
@@ -647,7 +648,7 @@ class _PhotoStudyScreenState extends State<PhotoStudyScreen> {
             : localeCompare;
       });
 
-      final prefs = await SharedPreferences.getInstance();
+      final prefs = await StudyPreferences.getInstance();
       final frontVoice = _findStoredVoice(
         normalizedVoices,
         prefs.getString('photoTtsFrontVoiceName') ??

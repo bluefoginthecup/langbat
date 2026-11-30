@@ -7,6 +7,21 @@ import 'package:firebase_storage/firebase_storage.dart';
 import 'auth_service.dart';
 import 'full_backup_service.dart';
 
+class CloudBackupEntry {
+  const CloudBackupEntry({
+    required this.uid,
+    required this.id,
+    required this.path,
+    required this.createdAt,
+    required this.hash,
+  });
+  final String uid;
+  final String id;
+  final String path;
+  final DateTime createdAt;
+  final String hash;
+}
+
 class CloudBackupException implements Exception {
   const CloudBackupException(this.message, [this.cause]);
 
@@ -39,6 +54,55 @@ class CloudBackupService {
 
   final AuthService authService;
   final FullBackupService fullBackupService;
+
+  Future<List<CloudBackupEntry>> listBackups() async {
+    final uid = authService.uid;
+    if (uid == null) throw const CloudBackupException('로그인 후 이용해 주세요.');
+    final result = await FirebaseFirestore.instance
+        .collection('users')
+        .doc(uid)
+        .collection('backups')
+        .where('status', isEqualTo: 'ready')
+        .get(const GetOptions(source: Source.server));
+    final backups = <CloudBackupEntry>[];
+    for (final doc in result.docs) {
+      final data = doc.data();
+      final path = data['storagePath'];
+      final date = data['createdAt'];
+      final hash = data['contentHash'];
+      if (data['app'] != 'langbat' ||
+          data['uid'] != uid ||
+          data['backupId'] != doc.id ||
+          path is! String ||
+          date is! Timestamp ||
+          hash is! String) continue;
+      final parts = path.split('/');
+      if (parts.length != 5 ||
+          parts[0] != 'users' ||
+          parts[1] != uid ||
+          parts[2] != 'backups' ||
+          parts[3] != doc.id ||
+          !RegExp(r'^langbat_backup_\d{8}-\d{6}(?:_[0-9a-f]{8})?\.zip$')
+              .hasMatch(parts.last)) continue;
+      backups.add(CloudBackupEntry(
+          uid: uid,
+          id: doc.id,
+          path: path,
+          createdAt: date.toDate(),
+          hash: hash));
+    }
+    return backups..sort((a, b) => b.createdAt.compareTo(a.createdAt));
+  }
+
+  Future<void> download(CloudBackupEntry backup, File destination) async {
+    if (authService.uid != backup.uid) {
+      throw const CloudBackupException('로그인 계정이 변경됐습니다.');
+    }
+    await FirebaseStorage.instance.ref(backup.path).writeToFile(destination);
+    if (authService.uid != backup.uid) {
+      throw const CloudBackupException('로그인 계정이 변경됐습니다.');
+    }
+  }
 
   Future<CloudBackupResult> uploadFullBackup() async {
     final uid = authService.uid;

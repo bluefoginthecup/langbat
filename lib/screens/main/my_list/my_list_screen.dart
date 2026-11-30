@@ -11,6 +11,7 @@ import 'word_list_screen.dart';
 import 'flashcard_set_list_screen.dart';
 import 'trash_screen.dart';
 import '../cart/cart_screen.dart';
+import '../account/cloud_restore_screen.dart';
 
 class MyListScreen extends StatelessWidget {
   const MyListScreen({super.key});
@@ -62,10 +63,9 @@ class MyListScreen extends StatelessWidget {
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(title: const Text("내 리스트")),
-      body: Padding(
-        padding: const EdgeInsets.all(16.0),
-        child: Column(
-          mainAxisAlignment: MainAxisAlignment.center,
+      body: SafeArea(
+        child: ListView(
+          padding: const EdgeInsets.all(16.0),
           children: [
             // "새 리스트 생성" 버튼 추가
             ElevatedButton(
@@ -121,6 +121,13 @@ class MyListScreen extends StatelessWidget {
               icon: const Icon(Icons.cloud_upload_outlined),
               label: const Text("클라우드 백업 업로드"),
             ),
+            const SizedBox(height: 8),
+            OutlinedButton.icon(
+              onPressed: () => _navigateTo(context, const CloudRestoreScreen()),
+              icon: const Icon(Icons.cloud_download_outlined),
+              label: const Text("클라우드 백업 복원"),
+            ),
+            const SizedBox(height: 16),
           ],
         ),
       ),

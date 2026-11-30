@@ -15,8 +15,9 @@ class PhotoFlashcardRepository {
     AppPathService? paths,
     PhotoAssetService? assetService,
   })  : db = db ?? AppDatabase(),
-        paths = paths ?? const AppPathService(),
-        assetService = assetService ?? const PhotoAssetService();
+        paths = paths ?? const AppPathService().pinned,
+        assetService = assetService ??
+            PhotoAssetService(paths: paths ?? const AppPathService().pinned);
 
   static const type = 'photo_sentence';
   static const _uuid = Uuid();

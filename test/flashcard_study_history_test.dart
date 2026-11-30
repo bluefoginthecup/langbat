@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:langbat/screens/main/study/flashcard/flashcard_reading.dart';
 import 'package:langbat/screens/main/study/flashcard/flashcard_study_screen.dart';
+import 'package:langbat/screens/main/study/storybook_study_puzzle.dart';
 import 'package:langbat/screens/main/study/study_history_screen.dart';
 import 'package:langbat/services/audio_handler.dart';
 import 'package:langbat/src/db/app_database.dart';
@@ -128,7 +129,7 @@ void main() {
     final database = AppDatabase.forTesting(NativeDatabase.memory());
     addTearDown(database.close);
     final repository = StudyRepository(db: database);
-    final today = DateTime.now();
+    final today = DateTime(2026, 10, 12);
     final other = DateTime(today.year, today.month, today.day == 1 ? 2 : 1);
     await tester.runAsync(() async {
       await repository.recordFlashcardStudy(
@@ -155,7 +156,7 @@ void main() {
       );
     });
     await tester.pumpWidget(MaterialApp(
-      home: StudyHistoryScreen(repository: repository),
+      home: StudyHistoryScreen(repository: repository, now: () => today),
     ));
     await tester.pumpAndSettle();
     expect(find.text('여행 스페인어'), findsOneWidget);
@@ -170,6 +171,123 @@ void main() {
     expect(find.text('여행 스페인어'), findsNothing);
     await tester.pumpWidget(const SizedBox());
     await tester.pumpAndSettle();
+  });
+
+  testWidgets(
+      'November reveals one puzzle piece per recorded day and keeps date details',
+      (tester) async {
+    final database = AppDatabase.forTesting(NativeDatabase.memory());
+    addTearDown(database.close);
+    final repository = StudyRepository(db: database);
+    await tester.runAsync(() async {
+      for (final title in ['여행 스페인어', '일상 문장']) {
+        await repository.recordFlashcardStudy(
+          setId: title,
+          setTitle: title,
+          days: [
+            (
+              day: '2026-11-03',
+              activeTime: const Duration(minutes: 7),
+              completedPasses: 0,
+            ),
+          ],
+        );
+      }
+    });
+    await tester.pumpWidget(MaterialApp(
+      home: StudyHistoryScreen(
+        repository: repository,
+        now: () => DateTime(2026, 11, 4),
+      ),
+    ));
+    await tester.pumpAndSettle();
+    expect(find.text('도냐 페파가 달려오다'), findsOneWidget);
+    expect(find.text('1 / 30 조각'), findsOneWidget);
+
+    final puzzle = find.byType(StorybookStudyPuzzle);
+    final colorMask = tester.widget<ClipPath>(
+      find.byKey(const ValueKey('storybook-revealed-pieces')),
+    );
+    final path = colorMask.clipper!.getClip(const Size(500, 600));
+    expect(path.contains(const Offset(250, 50)), isTrue);
+    expect(path.contains(const Offset(350, 50)), isFalse);
+    final illustration =
+        find.descendant(of: puzzle, matching: find.byType(Image));
+    expect(illustration, findsOneWidget);
+    expect(
+      find.descendant(
+        of: find.byKey(const ValueKey('storybook-revealed-pieces')),
+        matching: illustration,
+      ),
+      findsOneWidget,
+    );
+    await tester.tap(find.bySemanticsLabel('11월 3일, 학습 기록 있음'));
+    await tester.pumpAndSettle();
+    expect(tester.widget<StorybookStudyPuzzle>(puzzle).selectedDay, 3);
+    await tester.scrollUntilVisible(find.text('여행 스페인어'), 180);
+    expect(find.text('11월 3일'), findsOneWidget);
+    expect(find.text('완주 0회 · 학습 7분'), findsWidgets);
+    expect(find.text('일상 문장'), findsOneWidget);
+
+    await tester.scrollUntilVisible(find.text('달력 보기'), -180);
+    await tester.tap(find.text('달력 보기'));
+    await tester.pumpAndSettle();
+    expect(puzzle, findsNothing);
+    expect(find.text('11월 3일'), findsOneWidget);
+    await tester.tap(find.text('퍼즐 보기'));
+    await tester.pumpAndSettle();
+    expect(find.text('1 / 30 조각'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox());
+    await tester.pumpAndSettle();
+  });
+
+  testWidgets('the story runs for 14 months, with distinct bundled artwork',
+      (tester) async {
+    expect(StorybookChapter.forMonth(DateTime(2026, 10)), isNull);
+    expect(StorybookChapter.forMonth(DateTime(2028)), isNull);
+    final chapters = [
+      for (var i = 0; i < 14; i++)
+        StorybookChapter.forMonth(DateTime(2026, 11 + i))!,
+    ];
+    expect(chapters.first, StorybookChapter.rescuePrologue);
+    expect(chapters[2], StorybookChapter.coin);
+    expect(chapters.last, StorybookChapter.celebration);
+    expect(chapters.map((chapter) => chapter.assetPath).toSet(), hasLength(14));
+    final manifest = await tester
+        .runAsync(() => AssetManifest.loadFromAssetBundle(rootBundle));
+    for (final chapter in chapters) {
+      expect(manifest!.listAssets(), contains(chapter.assetPath));
+    }
+  });
+
+  testWidgets(
+      'blank puzzle months display their exact day count without artwork',
+      (tester) async {
+    for (final (month, days, chapter) in [
+      (DateTime(2027, 1), 31, StorybookChapter.coin),
+      (DateTime(2027, 2), 28, StorybookChapter.ribbon),
+      (DateTime(2028, 2), 29, StorybookChapter.ribbon),
+    ]) {
+      await tester.pumpWidget(MaterialApp(
+        home: Scaffold(
+          body: StorybookStudyPuzzle(
+            chapter: chapter,
+            month: month,
+            revealedDays: const {},
+            selectedDay: 1,
+            today: null,
+            onSelected: (_) {},
+          ),
+        ),
+      ));
+      await tester.pumpAndSettle();
+      expect(find.text('0 / $days 조각'), findsOneWidget);
+      expect(find.bySemanticsLabel('${month.month}월 $days일, 학습 기록 없음'),
+          findsOneWidget);
+      expect(find.bySemanticsLabel('${month.month}월 ${days + 1}일, 학습 기록 없음'),
+          findsNothing);
+      expect(find.byType(Image), findsNothing);
+    }
   });
 
   testWidgets('two continuous rounds are recorded as two passes',

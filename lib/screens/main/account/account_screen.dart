@@ -2,6 +2,10 @@ import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
 import 'package:langbat/src/services/auth_service.dart';
 import 'package:langbat/src/services/cloud_backup_service.dart';
+import 'package:langbat/src/services/account_sync_service.dart';
+
+import 'connected_devices_screen.dart';
+import 'cloud_restore_screen.dart';
 
 class AccountScreen extends StatelessWidget {
   const AccountScreen({super.key});
@@ -28,6 +32,7 @@ class AccountScreen extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final user = FirebaseAuth.instance.currentUser;
+    final sync = AccountSyncService.current;
 
     return Scaffold(
       appBar: AppBar(title: const Text('계정')),
@@ -62,6 +67,19 @@ class AccountScreen extends StatelessWidget {
               ),
             ),
             const SizedBox(height: 16),
+            if (sync != null && sync.uid == user?.uid)
+              Card(
+                child: ListTile(
+                  leading: const Icon(Icons.devices_outlined),
+                  title: const Text('연결된 기기'),
+                  trailing: const Icon(Icons.chevron_right),
+                  onTap: () => Navigator.of(context).push<void>(
+                    MaterialPageRoute(
+                        builder: (_) => ConnectedDevicesScreen(sync: sync)),
+                  ),
+                ),
+              ),
+            const SizedBox(height: 16),
             Card(
               child: Padding(
                 padding: const EdgeInsets.all(16),
@@ -85,13 +103,29 @@ class AccountScreen extends StatelessWidget {
                       icon: const Icon(Icons.cloud_upload_outlined),
                       label: const Text('클라우드 백업 업로드'),
                     ),
+                    const SizedBox(height: 8),
+                    OutlinedButton.icon(
+                      onPressed: user == null
+                          ? null
+                          : () => Navigator.of(context).push<void>(
+                                MaterialPageRoute(
+                                    builder: (_) => const CloudRestoreScreen()),
+                              ),
+                      icon: const Icon(Icons.cloud_download_outlined),
+                      label: const Text('클라우드 백업 복원'),
+                    ),
                   ],
                 ),
               ),
             ),
             const SizedBox(height: 16),
             OutlinedButton.icon(
-              onPressed: () => FirebaseAuth.instance.signOut(),
+              onPressed: () async {
+                final navigator = Navigator.of(context);
+                await FirebaseAuth.instance.signOut();
+                if (navigator.mounted)
+                  navigator.popUntil((route) => route.isFirst);
+              },
               icon: const Icon(Icons.logout),
               label: const Text('로그아웃'),
             ),

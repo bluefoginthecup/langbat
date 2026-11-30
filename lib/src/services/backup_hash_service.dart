@@ -29,11 +29,17 @@ class BackupHashService {
     required File file,
     required String relativePath,
   }) async {
-    final bytes = await file.readAsBytes();
+    var size = 0;
+    final digest = await sha256
+        .bind(file.openRead().map((bytes) {
+          size += bytes.length;
+          return bytes;
+        }))
+        .first;
     return BackupFileHash(
       relativePath: relativePath,
-      sizeBytes: bytes.length,
-      sha256: sha256.convert(bytes).toString(),
+      sizeBytes: size,
+      sha256: digest.toString(),
     );
   }
 

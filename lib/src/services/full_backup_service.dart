@@ -33,6 +33,8 @@ class FullBackupService {
   final BackupHashService hashService;
 
   Future<FullBackupResult> createBackup() async {
+    final database = AppDatabase();
+    final paths = this.paths.pinned;
     final backupId = _uuid.v4();
     final createdAt = DateTime.now().toUtc();
     final stamp = DateFormat('yyyyMMdd-HHmmss').format(createdAt.toLocal());
@@ -47,20 +49,22 @@ class FullBackupService {
 
     final dbBackup = File(p.join(tempDir.path, 'langbat.db'));
     final manifestFile = File(p.join(tempDir.path, 'manifest.json'));
-    final zipFile = File(p.join(backupsRoot.path, 'langbat_backup_$stamp.zip'));
-    if (await zipFile.exists()) {
-      await zipFile.delete();
-    }
+    final zipFile = File(p.join(backupsRoot.path,
+        'langbat_backup_${stamp}_${backupId.substring(0, 8)}.zip'));
 
     try {
-      await _writeConsistentDatabaseBackup(dbBackup);
+      final escapedPath = dbBackup.path.replaceAll("'", "''");
+      await database.customStatement("VACUUM INTO '$escapedPath'");
 
+      final termImages = await _snapshot(await paths.termImagesRoot(), tempDir);
+      final generatedAudio =
+          await _snapshot(await paths.generatedAudioRoot(), tempDir);
       final termImageHashes = await hashService.hashDirectoryFiles(
-        root: await paths.termImagesRoot(),
+        root: termImages,
         relativeRoot: AppPathService.termImagesRelativeRoot,
       );
       final audioHashes = await hashService.hashDirectoryFiles(
-        root: await paths.generatedAudioRoot(),
+        root: generatedAudio,
         relativeRoot: AppPathService.generatedAudioRelativeRoot,
       );
       final dbHash = await hashService.hashFile(
@@ -81,7 +85,7 @@ class FullBackupService {
         'backupId': backupId,
         'backupCreatedAt': createdAt.toIso8601String(),
         'backupFormatVersion': backupFormatVersion,
-        'dbSchemaVersion': AppDatabase().schemaVersion,
+        'dbSchemaVersion': database.schemaVersion,
         'contentHash': contentHash,
         'includedFolders': [
           AppPathService.termImagesRelativeRoot,
@@ -101,9 +105,13 @@ class FullBackupService {
         zipFile: zipFile,
         dbBackup: dbBackup,
         manifestFile: manifestFile,
+        assets: [termImages, generatedAudio],
       );
 
       return FullBackupResult(zipFile: zipFile, manifest: manifest);
+    } catch (_) {
+      if (await zipFile.exists()) await zipFile.delete();
+      rethrow;
     } finally {
       if (await tempDir.exists()) {
         await tempDir.delete(recursive: true);
@@ -111,15 +119,11 @@ class FullBackupService {
     }
   }
 
-  Future<void> _writeConsistentDatabaseBackup(File dbBackup) async {
-    final escapedPath = dbBackup.path.replaceAll("'", "''");
-    await AppDatabase().customStatement("VACUUM INTO '$escapedPath'");
-  }
-
   Future<void> _writeZip({
     required File zipFile,
     required File dbBackup,
     required File manifestFile,
+    required List<Directory> assets,
   }) async {
     final encoder = ZipFileEncoder();
     encoder.create(zipFile.path, level: ZipFileEncoder.gzip);
@@ -128,34 +132,26 @@ class FullBackupService {
       await encoder.addFile(dbBackup, 'langbat.db', ZipFileEncoder.gzip);
       await encoder.addFile(manifestFile, 'manifest.json', ZipFileEncoder.gzip);
 
-      await _addDirectoryIfExists(
-        encoder: encoder,
-        root: await paths.termImagesRoot(),
-        relativeRoot: AppPathService.termImagesRelativeRoot,
-      );
-      await _addDirectoryIfExists(
-        encoder: encoder,
-        root: await paths.generatedAudioRoot(),
-        relativeRoot: AppPathService.generatedAudioRelativeRoot,
-      );
+      for (final root in assets) {
+        encoder.addArchiveFile(ArchiveFile.directory(p.basename(root.path)));
+        await encoder.addDirectory(root,
+            level: ZipFileEncoder.gzip, followLinks: false);
+      }
     } finally {
-      encoder.close();
+      await encoder.close();
     }
   }
 
-  Future<void> _addDirectoryIfExists({
-    required ZipFileEncoder encoder,
-    required Directory root,
-    required String relativeRoot,
-  }) async {
-    encoder.addArchiveFile(ArchiveFile.directory(relativeRoot));
-    if (await root.exists()) {
-      await encoder.addDirectory(
-        root,
-        includeDirName: true,
-        level: ZipFileEncoder.gzip,
-        followLinks: false,
-      );
+  Future<Directory> _snapshot(Directory source, Directory staging) async {
+    final copy = Directory(p.join(staging.path, p.basename(source.path)));
+    await copy.create();
+    await for (final item in source.list(recursive: true, followLinks: false)) {
+      if (item is! File || item.path.endsWith('.tmp')) continue;
+      final relative = p.relative(item.path, from: source.path);
+      final target = File(p.join(copy.path, relative));
+      await target.parent.create(recursive: true);
+      await item.copy(target.path);
     }
+    return copy;
   }
 }

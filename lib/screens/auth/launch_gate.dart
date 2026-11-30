@@ -1,6 +1,14 @@
+import 'dart:async';
+import 'dart:io';
+
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
+import 'package:langbat/src/db/app_database.dart';
+import 'package:langbat/src/services/account_sync_service.dart';
+import 'package:langbat/src/services/app_path_service.dart';
 import 'package:langbat/src/services/auth_service.dart';
+import 'package:langbat/src/services/study_preferences.dart';
+import 'package:path/path.dart' as p;
 
 class LaunchGate extends StatefulWidget {
   const LaunchGate({
@@ -22,6 +30,8 @@ class _LaunchGateState extends State<LaunchGate> {
   final _passwordController = TextEditingController();
   bool _signUpMode = false;
   bool _working = false;
+  late final _users = widget.authService.userStream;
+  late String? _shownUid = widget.authService.currentUser?.uid;
 
   @override
   void dispose() {
@@ -33,11 +43,28 @@ class _LaunchGateState extends State<LaunchGate> {
   @override
   Widget build(BuildContext context) {
     return StreamBuilder(
-      stream: widget.authService.userStream,
+      stream: _users,
       initialData: widget.authService.currentUser,
       builder: (context, snapshot) {
-        if (snapshot.data != null) {
-          return widget.signedInBuilder(context);
+        final user = snapshot.data;
+        final previous = _shownUid;
+        _shownUid = user?.uid;
+        if (previous != null && previous != _shownUid) {
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (!mounted) return;
+            Navigator.of(context).popUntil((route) => route.isFirst);
+            if (widget.authService.currentUser == null &&
+                AppPathService.activeUserId == previous) {
+              unawaited(AppDatabase.switchUser(null));
+            }
+          });
+        }
+        if (user != null) {
+          return _AccountDataGate(
+            key: ValueKey(user.uid),
+            user: user,
+            builder: widget.signedInBuilder,
+          );
         }
         return _buildAuthScreen(context);
       },
@@ -259,4 +286,122 @@ class _LaunchGateState extends State<LaunchGate> {
     }
     return '인증 실패: $error';
   }
+}
+
+class _AccountDataGate extends StatefulWidget {
+  const _AccountDataGate({
+    super.key,
+    required this.user,
+    required this.builder,
+  });
+
+  final User user;
+  final WidgetBuilder builder;
+
+  @override
+  State<_AccountDataGate> createState() => _AccountDataGateState();
+}
+
+class _AccountDataGateState extends State<_AccountDataGate>
+    with WidgetsBindingObserver {
+  late Future<bool> _data = _prepare();
+  AccountSyncService? _sync;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) _sync?.sync();
+  }
+
+  Future<bool> _prepare({bool? importLegacy}) async {
+    final uid = widget.user.uid;
+    final paths = AppPathService.forUser(uid);
+    final legacy = await paths.legacySupportDirectory();
+    final account = await paths.userSupportDirectory(create: false);
+    if (!mounted || FirebaseAuth.instance.currentUser?.uid != uid) return false;
+    if (!await account.exists() &&
+        await File(p.join(legacy.path, 'langbat.db')).exists()) {
+      if (importLegacy == null) return false;
+      if (importLegacy) {
+        await StudyPreferences.importLegacy(uid);
+        if (!mounted || FirebaseAuth.instance.currentUser?.uid != uid) {
+          return false;
+        }
+        await legacy.rename(account.path);
+      } else {
+        await account.create(recursive: true);
+      }
+    }
+    if (!mounted || FirebaseAuth.instance.currentUser?.uid != uid) return false;
+    await AppDatabase.switchUser(uid);
+    if (!mounted || FirebaseAuth.instance.currentUser?.uid != uid) return false;
+    _sync = AccountSyncService(db: AppDatabase(), uid: uid)..start();
+    AccountSyncService.current = _sync;
+    return true;
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _sync?.stop();
+    if (identical(AccountSyncService.current, _sync)) {
+      AccountSyncService.current = null;
+    }
+    super.dispose();
+  }
+
+  void _retry({bool? importLegacy}) {
+    setState(() => _data = _prepare(importLegacy: importLegacy));
+  }
+
+  @override
+  Widget build(BuildContext context) => FutureBuilder<bool>(
+        future: _data,
+        builder: (context, snapshot) {
+          if (snapshot.connectionState != ConnectionState.done) {
+            return const Scaffold(
+              body: Center(child: CircularProgressIndicator()),
+            );
+          }
+          if (snapshot.hasError) {
+            return Scaffold(
+              body: Center(
+                child: FilledButton(
+                  onPressed: _retry,
+                  child: const Text('계정 데이터 다시 열기'),
+                ),
+              ),
+            );
+          }
+          if (snapshot.data == true) return widget.builder(context);
+          return Scaffold(
+            appBar: AppBar(title: const Text('기존 데이터 가져오기')),
+            body: ListView(
+              padding: const EdgeInsets.all(24),
+              children: [
+                Text('이 기기의 기존 학습 데이터를 '
+                    '${widget.user.email ?? widget.user.uid} 계정으로 가져올까요?'),
+                const SizedBox(height: 16),
+                FilledButton(
+                  onPressed: () => _retry(importLegacy: true),
+                  child: const Text('기존 데이터 가져오기'),
+                ),
+                OutlinedButton(
+                  onPressed: () => _retry(importLegacy: false),
+                  child: const Text('빈 데이터로 시작'),
+                ),
+                TextButton(
+                  onPressed: () => FirebaseAuth.instance.signOut(),
+                  child: const Text('다른 계정으로 로그인'),
+                ),
+              ],
+            ),
+          );
+        },
+      );
 }

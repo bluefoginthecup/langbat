@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
@@ -25,6 +26,7 @@ class _GardenScreenState extends State<GardenScreen> {
   String? _selectedType;
   String? _movingId;
   bool _saving = false;
+  Timer? _refresh;
 
   GardenZone get _zone => _zoneHistory.last;
 
@@ -32,12 +34,28 @@ class _GardenScreenState extends State<GardenScreen> {
   void initState() {
     super.initState();
     _load();
+    if (_store is FirestoreGardenStore) {
+      _refresh = Timer.periodic(const Duration(seconds: 20), (_) {
+        if (!_saving) unawaited(_load());
+      });
+    }
+  }
+
+  @override
+  void dispose() {
+    _refresh?.cancel();
+    super.dispose();
   }
 
   Future<void> _load() async {
     try {
       final state = await _store.load();
-      if (mounted) setState(() => _garden = state);
+      if (mounted && !_saving) {
+        setState(() {
+          _garden = state;
+          _loadError = null;
+        });
+      }
     } catch (error) {
       if (mounted) {
         setState(() => _loadError =
@@ -46,11 +64,17 @@ class _GardenScreenState extends State<GardenScreen> {
     }
   }
 
-  Future<bool> _save(void Function(GardenState) action) async {
+  Future<bool> _save(
+    void Function(GardenState) action,
+    Map<String, Object?> command,
+  ) async {
     if (_saving) return false;
     setState(() => _saving = true);
     try {
-      final state = await _store.update(action);
+      final store = _store;
+      final state = store is FirestoreGardenStore
+          ? await store.command(command)
+          : await store.update(action);
       if (mounted) setState(() => _garden = state);
       return mounted;
     } catch (error) {
@@ -85,7 +109,13 @@ class _GardenScreenState extends State<GardenScreen> {
     final zone = _zone;
     final movingId = _movingId;
     if (await _save(
-            (state) => state.place(zone, slot, type, fromId: movingId)) &&
+            (state) => state.place(zone, slot, type, fromId: movingId), {
+          'kind': 'place',
+          'zoneId': zone.id,
+          'slotId': slot.id,
+          'type': type,
+          'itemId': movingId
+        }) &&
         mounted) {
       setState(_clearSelection);
     }
@@ -147,7 +177,10 @@ class _GardenScreenState extends State<GardenScreen> {
               : null,
         ),
     ]);
-    if (type != null && mounted && await _save((state) => state.buy(type))) {
+    if (type != null &&
+        mounted &&
+        await _save(
+            (state) => state.buy(type), {'kind': 'buy', 'type': type})) {
       _select(type);
     }
   }
@@ -180,9 +213,19 @@ class _GardenScreenState extends State<GardenScreen> {
       case _PlacementAction.move:
         _select(placement.type, movingId: placement.id);
       case _PlacementAction.store:
-        await _save((state) => state.putAway(placement.id));
+        await _save((state) => state.putAway(placement.id), {
+          'kind': 'store',
+          'itemId': placement.id,
+          'expectedType': placement.type,
+          'expectedGrowth': placement.growth,
+        });
       case _PlacementAction.grow:
-        await _save((state) => state.grow(placement.id));
+        await _save((state) => state.grow(placement.id), {
+          'kind': 'grow',
+          'itemId': placement.id,
+          'expectedType': placement.type,
+          'expectedGrowth': placement.growth,
+        });
       case null:
         break;
     }

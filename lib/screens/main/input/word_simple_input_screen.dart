@@ -1,5 +1,5 @@
 import 'package:flutter/material.dart';
-import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:langbat/src/repos/term_repository.dart';
 
 class WordSimpleInputScreen extends StatefulWidget {
   const WordSimpleInputScreen({super.key});
@@ -11,6 +11,7 @@ class WordSimpleInputScreen extends StatefulWidget {
 class _WordSimpleInputScreenState extends State<WordSimpleInputScreen> {
   final TextEditingController _wordController = TextEditingController();
   final TextEditingController _meaningController = TextEditingController();
+  final _terms = TermRepository();
 
   Future<void> _saveWord() async {
     final word = _wordController.text.trim();
@@ -22,17 +23,15 @@ class _WordSimpleInputScreenState extends State<WordSimpleInputScreen> {
       return;
     }
     try {
-      await FirebaseFirestore.instance.collection('words').doc(word).set({
-        "word": word,
-        "meaning": meaning,
-        "createdAt": FieldValue.serverTimestamp(),
-      });
+      await _terms.addTerm(type: 'word', frontText: word, backText: meaning);
+      if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text("단어 데이터가 저장되었습니다.")),
       );
       _wordController.clear();
       _meaningController.clear();
     } catch (e) {
+      if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(content: Text("저장 실패: $e")),
       );

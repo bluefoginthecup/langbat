@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
 
 import 'package:langbat/features/photo_flashcards/data/photo_asset_service.dart';
+import 'package:langbat/src/services/app_path_service.dart';
 import 'package:langbat/features/photo_flashcards/data/photo_flashcard_repository.dart';
 import 'package:langbat/features/photo_flashcards/presentation/photo_card_edit_screen.dart';
 
@@ -17,7 +18,8 @@ class PhotoImportScreen extends StatefulWidget {
 class _PhotoImportScreenState extends State<PhotoImportScreen> {
   final _titleController = TextEditingController(text: '사진 플래시카드');
   final _repo = PhotoFlashcardRepository();
-  final _assetService = const PhotoAssetService();
+  final _assetService =
+      PhotoAssetService(paths: const AppPathService().pinned);
   List<XFile> _picked = [];
   bool _picking = false;
   bool _saving = false;

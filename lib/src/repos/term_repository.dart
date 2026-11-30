@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:drift/drift.dart';
 import 'package:uuid/uuid.dart';
 
@@ -9,6 +11,67 @@ class TermRepository {
 
   final AppDatabase db;
   static const _uuid = Uuid();
+
+  Future<String> addVerbFromInput(String verb, String text) {
+    final fields = <String, String>{};
+    for (final line in text.split('\n')) {
+      final separator = line.indexOf(':');
+      if (separator < 0) continue;
+      fields[line.substring(0, separator).trim()] =
+          line.substring(separator + 1).trim();
+    }
+    const tenses = {
+      'present': '현재',
+      'preterite': '과거',
+      'imperfect': '불완료',
+      'future': '미래',
+      'subjunctive': '접속법',
+      'imperative': '명령법',
+    };
+    const exampleLevels = {
+      'beginner': '초급예문',
+      'intermediate': '중급예문',
+      'advanced': '고급예문',
+    };
+    const pronouns = [
+      'yo',
+      'tú',
+      'él/ella/Ud',
+      'nosotros',
+      'vosotros',
+      'ellos/ellas/Uds'
+    ];
+    Map<String, String> forms(String field) {
+      final parts =
+          (fields[field] ?? '').split(',').map((part) => part.trim()).toList();
+      return {
+        for (final (index, pronoun) in pronouns.indexed)
+          pronoun: index < parts.length ? parts[index] : ''
+      };
+    }
+
+    final meaning = fields['뜻'] ?? '';
+    return addTerm(
+        type: 'verb',
+        frontText: verb,
+        backText: meaning,
+        note: jsonEncode({
+          'text': verb,
+          'meaning': meaning,
+          'conjugations': {
+            for (final (index, entry) in tenses.entries.indexed)
+              entry.key: {'order': index, 'forms': forms(entry.value)},
+          },
+          'examples': {
+            for (final (index, entry) in exampleLevels.entries.indexed)
+              entry.key: {
+                'order': (index + 1) * 100,
+                'text': fields[entry.value] ?? ''
+              },
+          },
+          'customFields': [],
+        }));
+  }
 
   Stream<List<LocalTerm>> watchTerms({String? type}) {
     final query = db.select(db.terms)

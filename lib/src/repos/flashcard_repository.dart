@@ -10,7 +10,7 @@ class FlashcardRepository {
     AppDatabase? db,
     AppPathService? paths,
   })  : db = db ?? AppDatabase(),
-        paths = paths ?? const AppPathService();
+        paths = paths ?? const AppPathService().pinned;
 
   final AppDatabase db;
   final AppPathService paths;
@@ -288,7 +288,9 @@ class FlashcardRepository {
     final query = db.select(db.flashcardSetItems).join([
       innerJoin(db.terms, db.terms.id.equalsExp(db.flashcardSetItems.termId)),
     ])
-      ..where(db.flashcardSetItems.setId.equals(setId))
+      ..where(
+        db.flashcardSetItems.setId.equals(setId) & db.terms.deletedAt.isNull(),
+      )
       ..orderBy([
         OrderingTerm(
           expression: db.flashcardSetItems.sortOrder,

@@ -1,5 +1,7 @@
+import 'dart:convert';
 import 'dart:io';
 
+import 'package:crypto/crypto.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
@@ -9,27 +11,41 @@ class AppPathService {
   static const backupsRelativeRoot = 'backups';
   static String? _activeUserId;
 
-  const AppPathService();
+  const AppPathService() : _userId = null;
+  const AppPathService.forUser(String userId) : _userId = userId;
+
+  final String? _userId;
+
+  static String? get activeUserId => _activeUserId;
+
+  AppPathService get pinned {
+    return _userId == null ? AppPathService.forUser(_activeUserId ?? '') : this;
+  }
 
   static void setActiveUserId(String? userId) {
-    final cleaned = userId?.trim();
-    _activeUserId = cleaned == null || cleaned.isEmpty
-        ? null
-        : cleaned.replaceAll(RegExp(r'[^a-zA-Z0-9._-]'), '_');
+    _activeUserId = userId;
   }
 
   Future<Directory> appSupportDirectory() {
     return getApplicationSupportDirectory();
   }
 
-  Future<Directory> userSupportDirectory() async {
+  Future<Directory> userSupportDirectory({bool create = true}) async {
+    final uid = _userId ?? _activeUserId;
     final root = await appSupportDirectory();
-    final userId = _activeUserId ?? 'local';
-    final dir = Directory(p.join(root.path, 'users', userId));
-    if (!await dir.exists()) {
+    final folder = uid == null || uid.isEmpty
+        ? 'local'
+        : 'account_${sha256.convert(utf8.encode(uid))}';
+    final dir = Directory(p.join(root.path, 'users', folder));
+    if (create && !await dir.exists()) {
       await dir.create(recursive: true);
     }
     return dir;
+  }
+
+  Future<Directory> legacySupportDirectory() async {
+    final root = await appSupportDirectory();
+    return Directory(p.join(root.path, 'users', 'local'));
   }
 
   Future<File> databaseFile() async {

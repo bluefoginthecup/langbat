@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import 'package:langbat/features/photo_flashcards/data/photo_asset_service.dart';
+import 'package:langbat/src/services/app_path_service.dart';
 import 'package:langbat/features/photo_flashcards/data/photo_flashcard_models.dart';
 import 'package:langbat/features/photo_flashcards/data/photo_flashcard_repository.dart';
 import 'package:langbat/features/photo_flashcards/presentation/widgets/photo_card_image.dart';
@@ -16,7 +17,8 @@ class PhotoCardEditScreen extends StatefulWidget {
 
 class _PhotoCardEditScreenState extends State<PhotoCardEditScreen> {
   final _repo = PhotoFlashcardRepository();
-  final _assetService = const PhotoAssetService();
+  final _assetService =
+      PhotoAssetService(paths: const AppPathService().pinned);
   final _titleController = TextEditingController();
   final _descriptionController = TextEditingController();
   final _selectedItemIds = <String>{};

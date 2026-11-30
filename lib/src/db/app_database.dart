@@ -174,27 +174,72 @@ class MediaFiles extends Table {
   ],
 )
 class AppDatabase extends _$AppDatabase {
-  AppDatabase._() : super(_openConnection());
+  AppDatabase._(AppPathService paths) : super(_openConnection(paths));
   AppDatabase.forTesting(QueryExecutor executor) : super(executor);
 
-  static final AppDatabase instance = AppDatabase._();
+  static AppDatabase? _instance;
+
+  static AppDatabase get instance =>
+      _instance ??= AppDatabase._(const AppPathService().pinned);
+
+  static Future<void> switchUser(String? uid) async {
+    if (uid == AppPathService.activeUserId) return;
+    final previous = _instance;
+    _instance = null;
+    AppPathService.setActiveUserId(uid);
+    await previous?.close();
+  }
 
   factory AppDatabase() => instance;
 
   @override
-  int get schemaVersion => 2;
+  int get schemaVersion => 3;
 
   @override
   MigrationStrategy get migration => MigrationStrategy(
         onUpgrade: (migrator, from, to) async {
           if (from < 2) await migrator.createTable(flashcardStudyDays);
         },
+        beforeOpen: (_) async {
+          final history = await customSelect(
+            "SELECT name FROM sqlite_master WHERE name = 'flashcard_study_history'",
+          ).getSingleOrNull();
+          if (history == null) {
+            await transaction(() async {
+              await customStatement('''
+                CREATE TABLE flashcard_study_history (
+                  id TEXT PRIMARY KEY, day TEXT NOT NULL, set_id TEXT NOT NULL,
+                  set_title TEXT NOT NULL, completed_passes INTEGER NOT NULL,
+                  active_milliseconds INTEGER NOT NULL
+                )
+              ''');
+              await customStatement('''
+                INSERT INTO flashcard_study_history
+                SELECT day || ':' || set_id, day, set_id, set_title,
+                  completed_passes, active_milliseconds FROM flashcard_study_days
+              ''');
+            });
+          }
+          await customStatement('''
+            CREATE TABLE IF NOT EXISTS flashcard_study_events (
+              id TEXT PRIMARY KEY, day TEXT NOT NULL, set_id TEXT NOT NULL,
+              set_title TEXT NOT NULL, completed_passes INTEGER NOT NULL,
+              active_milliseconds INTEGER NOT NULL
+            )
+          ''');
+          await customStatement('''
+            CREATE TABLE IF NOT EXISTS sync_point_awards (
+              id TEXT PRIMARY KEY, amount INTEGER NOT NULL,
+              description TEXT NOT NULL
+            )
+          ''');
+        },
       );
 }
 
-LazyDatabase _openConnection() {
+LazyDatabase _openConnection(AppPathService paths) {
   return LazyDatabase(() async {
-    final file = await const AppPathService().databaseFile();
+    final file = await paths.databaseFile();
     final parent = file.parent;
     if (!await parent.exists()) {
       await parent.create(recursive: true);

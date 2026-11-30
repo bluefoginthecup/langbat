@@ -1,231 +1,171 @@
-// lib/screens/my_list/trash_screen.dart
+import 'package:drift/drift.dart'
+    show BooleanExpressionOperators, QueryRow, Value;
 import 'package:flutter/material.dart';
-import 'package:cloud_firestore/cloud_firestore.dart';
-import 'package:langarden_common/widgets/multi_select_actions.dart';
+import 'package:intl/intl.dart';
+import 'package:langbat/src/db/app_database.dart';
 
 class TrashScreen extends StatefulWidget {
   const TrashScreen({super.key});
 
   @override
-  _TrashScreenState createState() => _TrashScreenState();
+  State<TrashScreen> createState() => _TrashScreenState();
 }
 
 class _TrashScreenState extends State<TrashScreen> {
-  bool multiSelectMode = false;
-  final Set<String> selectedIds = {};
+  final _db = AppDatabase();
+  final _selected = <(String, String)>{};
+  bool _working = false;
+  late final _items = _db.customSelect(
+    "SELECT id, type, front_text AS title, deleted_at FROM terms "
+    "WHERE deleted_at IS NOT NULL UNION ALL "
+    "SELECT id, 'set' AS type, title, deleted_at FROM flashcard_sets "
+    "WHERE deleted_at IS NOT NULL ORDER BY deleted_at DESC",
+    readsFrom: {_db.terms, _db.flashcardSets},
+  ).watch();
 
-  void toggleMultiSelect() {
-    setState(() {
-      multiSelectMode = !multiSelectMode;
-      if (!multiSelectMode) {
-        selectedIds.clear();
-      }
-    });
-  }
+  (String, String) _key(QueryRow row) =>
+      (row.read<String>('type'), row.read<String>('id'));
 
-  void toggleSelectAll(List<DocumentSnapshot> docs) {
-    setState(() {
-      if (selectedIds.length < docs.length) {
-        selectedIds.clear();
-        for (var doc in docs) {
-          selectedIds.add(doc.id);
-        }
-      } else {
-        selectedIds.clear();
-      }
-    });
-  }
-
-  Future<void> permanentlyDeleteSelected() async {
-    final confirm = await showDialog<bool>(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: const Text("영구 삭제 확인"),
-        content: const Text("선택한 항목들을 영구 삭제하시겠습니까? 이 작업은 되돌릴 수 없습니다."),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context, false),
-            child: const Text("취소"),
-          ),
-          ElevatedButton(
-            onPressed: () => Navigator.pop(context, true),
-            child: const Text("삭제"),
-          ),
-        ],
-      ),
-    );
-    if (confirm != true) return;
-
-    try {
-      WriteBatch batch = FirebaseFirestore.instance.batch();
-      final trashRef = FirebaseFirestore.instance.collection('trash');
-      for (var docId in selectedIds) {
-        batch.delete(trashRef.doc(docId));
-      }
-      await batch.commit();
-      setState(() {
-        selectedIds.clear();
-      });
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text("선택한 항목들이 영구 삭제되었습니다.")),
+  Future<void> _apply({required bool restore}) async {
+    if (_working || _selected.isEmpty) return;
+    if (!restore) {
+      final confirmed = await showDialog<bool>(
+        context: context,
+        builder: (context) => AlertDialog(
+          title: const Text('선택한 항목을 영구 삭제할까요?'),
+          content: const Text('연결된 다른 기기에도 삭제가 반영됩니다.'),
+          actions: [
+            TextButton(
+                onPressed: () => Navigator.pop(context),
+                child: const Text('취소')),
+            FilledButton(
+              onPressed: () => Navigator.pop(context, true),
+              child: const Text('영구 삭제'),
+            ),
+          ],
+        ),
       );
-    } catch (e) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text("영구 삭제 실패: $e")),
-      );
+      if (!mounted || confirmed != true) return;
     }
-  }
-
-  Future<void> restoreSelected() async {
-    final confirm = await showDialog<bool>(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: const Text("복원 확인"),
-        content: const Text("선택한 항목들을 복원하시겠습니까?"),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context, false),
-            child: const Text("취소"),
-          ),
-          ElevatedButton(
-            onPressed: () => Navigator.pop(context, true),
-            child: const Text("복원"),
-          ),
-        ],
-      ),
-    );
-    if (confirm != true) return;
-
+    final sets = [
+      for (final (type, id) in _selected)
+        if (type == 'set') id
+    ];
+    final terms = [
+      for (final (type, id) in _selected)
+        if (type != 'set') id
+    ];
+    setState(() => _working = true);
     try {
-      WriteBatch batch = FirebaseFirestore.instance.batch();
-      final trashRef = FirebaseFirestore.instance.collection('trash');
-      for (var docId in selectedIds) {
-        final docSnapshot = await trashRef.doc(docId).get();
-        if (docSnapshot.exists) {
-          final data = docSnapshot.data() as Map<String, dynamic>;
-          final type = data["type"] as String? ?? "unknown";
-          final originalId = data["originalId"] as String? ?? "";
-          final originalData = data["data"] as Map<String, dynamic>? ?? {};
-
-          String originalCollection;
-          switch (type) {
-            case "verb":
-              originalCollection = "verbs";
-              break;
-            case "sentence":
-              originalCollection = "sentences";
-              break;
-            case "word":
-              originalCollection = "words";
-              break;
-            case "flashcard_set":
-              originalCollection = "flashcard_sets";
-              break;
-            default:
-              originalCollection = "others";
+      await _db.transaction(() async {
+        final now = DateTime.now().toUtc().toIso8601String();
+        if (restore) {
+          if (sets.isNotEmpty) {
+            await (_db.update(_db.flashcardSets)
+                  ..where((item) =>
+                      item.id.isIn(sets) & item.deletedAt.isNotNull()))
+                .write(FlashcardSetsCompanion(
+                    deletedAt: const Value(null), updatedAt: Value(now)));
           }
-          final originalRef = FirebaseFirestore.instance
-              .collection(originalCollection)
-              .doc(originalId);
-          batch.set(originalRef, originalData);
-          batch.delete(trashRef.doc(docId));
+          if (terms.isNotEmpty) {
+            await (_db.update(_db.terms)
+                  ..where((item) =>
+                      item.id.isIn(terms) & item.deletedAt.isNotNull()))
+                .write(TermsCompanion(
+                    deletedAt: const Value(null), updatedAt: Value(now)));
+          }
+        } else {
+          final affectedSets = (await (_db.select(_db.flashcardSets)
+                    ..where((item) =>
+                        item.id.isIn(sets) & item.deletedAt.isNotNull()))
+                  .get())
+              .map((row) => row.id)
+              .toList();
+          final affectedTerms = (await (_db.select(_db.terms)
+                    ..where((item) =>
+                        item.id.isIn(terms) & item.deletedAt.isNotNull()))
+                  .get())
+              .map((row) => row.id)
+              .toList();
+          await (_db.delete(_db.flashcardSetItems)
+                ..where((item) =>
+                    item.setId.isIn(affectedSets) |
+                    item.termId.isIn(affectedTerms)))
+              .go();
+          await (_db.delete(_db.flashcardSets)
+                ..where((item) => item.id.isIn(affectedSets)))
+              .go();
+          await (_db.delete(_db.terms)
+                ..where((item) => item.id.isIn(affectedTerms)))
+              .go();
         }
-      }
-      await batch.commit();
-      setState(() {
-        selectedIds.clear();
       });
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text("선택한 항목들이 복원되었습니다.")),
-      );
-    } catch (e) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text("복원 실패: $e")),
-      );
+      if (mounted) setState(_selected.clear);
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('선택한 항목을 처리하지 못했어요.')),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _working = false);
     }
   }
 
   @override
-  Widget build(BuildContext context) {
-    return Scaffold(
-      appBar: AppBar(
-        title: const Text("휴지통"),
-        actions: [
-          IconButton(
-            icon: Icon(multiSelectMode ? Icons.cancel : Icons.checklist),
-            tooltip: multiSelectMode ? "멀티 선택 해제" : "멀티 선택 모드",
-            onPressed: toggleMultiSelect,
-          ),
-        ],
-      ),
-      body: StreamBuilder<QuerySnapshot>(
-        stream: FirebaseFirestore.instance.collection('trash').snapshots(),
-        builder: (context, snapshot) {
-          if (snapshot.hasError) {
-            return Center(child: Text("오류: ${snapshot.error}"));
-          }
-          if (snapshot.connectionState == ConnectionState.waiting) {
-            return const Center(child: CircularProgressIndicator());
-          }
-          final docs = snapshot.data!.docs;
-          if (docs.isEmpty) {
-            return const Center(child: Text("휴지통이 비어 있습니다."));
-          }
-          final docsCount = docs.length; // 여기서 전체 문서 수를 선언
-          return Column(
-            children: [
-              // AppBar 대신 본문 상단에 전체 선택, 영구 삭제, 복원 버튼을 배치
-              if (multiSelectMode)
-                MultiSelectActions(
-                  allSelected: selectedIds.length == docsCount,
-                  onToggleSelectAll: () => toggleSelectAll(docs),
-                  onTrash: permanentlyDeleteSelected, // 기본 함수 전달 (내부에서 확인 가능)
-                  onRestore: restoreSelected,
-                ),
-              Expanded(
-                child: ListView.builder(
-                  itemCount: docsCount,
-                  itemBuilder: (context, index) {
-                    final doc = docs[index];
-                    final data = doc.data() as Map<String, dynamic>;
-                    final type = data["type"] ?? "unknown";
-                    final title = data["data"]?["verb"] ??
-                        data["data"]?["sentence"] ??
-                        data["data"]?["word"] ??
-                        "데이터";
-                    final docId = doc.id;
-                    final isSelected = selectedIds.contains(docId);
-                    if (multiSelectMode) {
-                      return CheckboxListTile(
-                        title: Text("$title ($type)"),
-                        subtitle: Text("삭제일: ${data['deletedAt'] != null ? (data['deletedAt'] as Timestamp).toDate().toString() : '정보 없음'}"),
-                        value: isSelected,
-                        onChanged: (bool? value) {
-                          setState(() {
-                            if (value == true) {
-                              selectedIds.add(docId);
-                            } else {
-                              selectedIds.remove(docId);
-                            }
-                          });
-                        },
-                      );
-                    } else {
-                      return ListTile(
-                        title: Text("$title ($type)"),
-                        subtitle: Text("삭제일: ${data['deletedAt'] != null ? (data['deletedAt'] as Timestamp).toDate().toString() : '정보 없음'}"),
-                        onTap: () {
-                          // 일반 모드에서는 항목 탭 시 추가 작업 수행
-                        },
-                      );
-                    }
-                  },
-                ),
-              ),
-            ],
-          );
-        },
-      ),
-    );
-  }
+  Widget build(BuildContext context) => Scaffold(
+        appBar: AppBar(
+          title: const Text('휴지통'),
+          actions: [
+            IconButton(
+              tooltip: '선택한 항목 복원',
+              onPressed: _working || _selected.isEmpty
+                  ? null
+                  : () => _apply(restore: true),
+              icon: const Icon(Icons.restore),
+            ),
+            IconButton(
+              tooltip: '선택한 항목 영구 삭제',
+              onPressed: _working || _selected.isEmpty
+                  ? null
+                  : () => _apply(restore: false),
+              icon: const Icon(Icons.delete_forever_outlined),
+            ),
+          ],
+        ),
+        body: SafeArea(
+            child: StreamBuilder(
+          stream: _items,
+          builder: (context, snapshot) {
+            if (snapshot.hasError) {
+              return const Center(child: Text('휴지통을 불러오지 못했어요.'));
+            }
+            final items = snapshot.data;
+            if (items == null)
+              return const Center(child: CircularProgressIndicator());
+            if (items.isEmpty) return const Center(child: Text('휴지통이 비어 있어요.'));
+            return ListView(
+              children: [
+                for (final row in items)
+                  CheckboxListTile(
+                    title: Text(row.read<String>('title')),
+                    subtitle: Text(DateFormat('yyyy.MM.dd HH:mm').format(
+                      DateTime.parse(row.read<String>('deleted_at')).toLocal(),
+                    )),
+                    value: _selected.contains(_key(row)),
+                    onChanged: _working
+                        ? null
+                        : (selected) => setState(() {
+                              if (selected == true) {
+                                _selected.add(_key(row));
+                              } else {
+                                _selected.remove(_key(row));
+                              }
+                            }),
+                  ),
+              ],
+            );
+          },
+        )),
+      );
 }

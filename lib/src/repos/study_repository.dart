@@ -36,6 +36,17 @@ class StudyRepository {
       db.transaction(() async {
         final table = db.flashcardStudyDays;
         for (final day in days) {
+          await db.customStatement(
+            'INSERT INTO flashcard_study_events VALUES (?, ?, ?, ?, ?, ?)',
+            [
+              _uuid.v4(),
+              day.day,
+              setId,
+              setTitle,
+              day.completedPasses,
+              day.activeTime.inMilliseconds,
+            ],
+          );
           final previous = await (db.select(table)
                 ..where(
                     (row) => row.day.equals(day.day) & row.setId.equals(setId)))
@@ -61,15 +72,24 @@ class StudyRepository {
     String description = '',
   }) async {
     final now = DateTime.now().toUtc().toIso8601String();
-    await db.into(db.pointLogs).insert(
-          PointLogsCompanion.insert(
-            id: _uuid.v4(),
-            amount: amount,
-            type: type,
-            description: Value(description),
-            createdAt: now,
-          ),
+    final id = _uuid.v4();
+    await db.transaction(() async {
+      await db.into(db.pointLogs).insert(
+            PointLogsCompanion.insert(
+              id: id,
+              amount: amount,
+              type: type,
+              description: Value(description),
+              createdAt: now,
+            ),
+          );
+      if (type == '플래시카드 학습' && amount > 0) {
+        await db.customStatement(
+          'INSERT INTO sync_point_awards VALUES (?, ?, ?)',
+          [id, amount, description],
         );
+      }
+    });
   }
 
   Future<int> totalPoints() async {
